@@ -125,15 +125,11 @@ func applyDefaults(cfg *Config) {
 }
 
 func validate(cfg *Config) error {
-	if cfg.Resets.Enabled {
-		if !cfg.Feishu.DryRun {
-			if cfg.Feishu.AppID == "" || cfg.Feishu.AppSecret == "" {
-				return fmt.Errorf("feishu.app_id / feishu.app_secret 未配置（或在 dry_run 模式下运行）")
-			}
-			if cfg.Feishu.ChatID == "" {
-				return fmt.Errorf("feishu.chat_id 未配置（或在 dry_run 模式下运行）")
-			}
+	if (cfg.Resets.Enabled || cfg.Sub2API.Enabled) && !cfg.Feishu.DryRun {
+		if cfg.Feishu.AppID == "" || cfg.Feishu.AppSecret == "" {
+			return fmt.Errorf("feishu.app_id / feishu.app_secret 未配置（或在 dry_run 模式下运行）")
 		}
+		// chat_id 不再必填：留空时进入绑定模式（在群里发消息自动绑定）
 	}
 	if cfg.Sub2API.Enabled {
 		if cfg.Sub2API.AdminToken == "" {

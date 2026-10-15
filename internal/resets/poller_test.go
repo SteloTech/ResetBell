@@ -177,8 +177,8 @@ func TestCardJSONSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 校验 schema 2.0 关键字段
-	if !contains(j, `"schema":"2.0"`) || !contains(j, `"tag":"markdown"`) || !contains(j, `"tag":"note"`) || !contains(j, `"tag":"hr"`) {
+	// 校验 schema 2.0 关键字段（note 已改为灰色 markdown，2.0 不支持 note 元素）
+	if !contains(j, `"schema":"2.0"`) || !contains(j, `"tag":"markdown"`) || !contains(j, `"tag":"hr"`) || !contains(j, "note") {
 		t.Fatalf("card json missing 2.0 fields: %s", j)
 	}
 }

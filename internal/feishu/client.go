@@ -23,7 +23,6 @@ const (
 type Client struct {
 	appID     string
 	appSecret string
-	chatID    string
 	dryRun    bool
 	http      *http.Client
 	logger    *slog.Logger
@@ -31,6 +30,8 @@ type Client struct {
 	mu          sync.Mutex
 	accessToken string
 	tokenExpire time.Time
+	chatID      string // 受 mu 保护，支持运行中绑定
+	bound       bool   // 是否已绑定
 }
 
 // NewClient 创建客户端。dryRun=true 时只打印卡片 JSON 不发送。
@@ -57,13 +58,20 @@ func (c *Client) SendCard(ctx context.Context, card *Card) error {
 		return nil
 	}
 
+	chatID := c.ChatID()
+	if chatID == "" {
+		// 尚未绑定监控群，静默跳过（绑定前的事件不补发）
+		c.logger.Debug("chat_id 未绑定，跳过发送", "title", card.Header.Title.Content)
+		return nil
+	}
+
 	token, err := c.getToken(ctx)
 	if err != nil {
 		return fmt.Errorf("get tenant_access_token: %w", err)
 	}
 
 	payload := map[string]any{
-		"receive_id": c.chatID,
+		"receive_id": chatID,
 		"msg_type":   msgTypeInteractive,
 		"content":    content,
 	}
@@ -147,6 +155,33 @@ func (c *Client) invalidateToken() {
 	defer c.mu.Unlock()
 	c.accessToken = ""
 	c.tokenExpire = time.Time{}
+}
+
+// ChatID 读取当前绑定的监控群。
+func (c *Client) ChatID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.chatID
+}
+
+// SetChatID 设置监控群（配置文件或存储加载时调用）。
+func (c *Client) SetChatID(chatID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.chatID = chatID
+	c.bound = chatID != ""
+}
+
+// BindChatIDOnce 绑定监控群（幂等）：仅首次生效，返回是否本次绑定成功。
+func (c *Client) BindChatIDOnce(chatID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.bound || chatID == "" {
+		return false
+	}
+	c.chatID = chatID
+	c.bound = true
+	return true
 }
 
 // getToken 获取（或复用缓存的）tenant_access_token。

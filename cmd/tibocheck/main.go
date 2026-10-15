@@ -27,6 +27,8 @@ var version = "dev"
 
 func main() {
 	configPath := flag.String("config", "config.yaml", "配置文件路径")
+	rebind := flag.Bool("rebind", false, "清除已绑定的监控群，重新进入绑定模式")
+	digestNow := flag.Bool("digest-now", false, "立即发送一次每日摘要（测试用）")
 	showVersion := flag.Bool("version", false, "打印版本")
 	flag.Parse()
 
@@ -66,19 +68,60 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// 存储
-	var st *store.Store
-	if cfg.Sub2API.Enabled || cfg.Engine.Enabled {
-		st, err = store.Open(cfg.Store.Path)
-		if err != nil {
-			slog.Error("打开存储失败", "err", err, "path", cfg.Store.Path)
-			os.Exit(1)
-		}
-		defer st.Close()
+	// 存储（始终开启：绑定状态也存这里）
+	st, err := store.Open(cfg.Store.Path)
+	if err != nil {
+		slog.Error("打开存储失败", "err", err, "path", cfg.Store.Path)
+		os.Exit(1)
 	}
+	defer st.Close()
 
-	// 飞书客户端
-	feishuClient := feishu.NewClient(cfg.Feishu.AppID, cfg.Feishu.AppSecret, cfg.Feishu.ChatID, cfg.Feishu.DryRun, logger)
+	// 飞书客户端。chat_id 解析优先级：config 显式配置 > 存储的绑定 > 绑定模式
+	feishuClient := feishu.NewClient(cfg.Feishu.AppID, cfg.Feishu.AppSecret, "", cfg.Feishu.DryRun, logger)
+	if *rebind {
+		if err := st.SetKV("bound_chat_id", ""); err != nil {
+			slog.Warn("清除绑定记录失败", "err", err)
+		}
+		slog.Info("已清除绑定记录，进入绑定模式")
+	}
+	chatID := cfg.Feishu.ChatID
+	chatIDSource := "config"
+	if chatID == "" {
+		if v, ok, _ := st.GetKV("bound_chat_id"); ok && v != "" {
+			chatID = v
+			chatIDSource = "store"
+		}
+	}
+	if chatID != "" {
+		feishuClient.SetChatID(chatID)
+		slog.Info("监控群已就绪", "chat_id", chatID, "source", chatIDSource)
+	} else if !cfg.Feishu.DryRun {
+		// 绑定模式：长连接监听群消息，收到首条消息即绑定
+		slog.Info("未配置 chat_id，进入绑定模式")
+		slog.Info("➡️  请在飞书监控群里向机器人发送任意消息（如 bind）完成绑定")
+		listener := feishu.NewBindListener(cfg.Feishu.AppID, cfg.Feishu.AppSecret, logger)
+		go func() {
+			err := listener.Start(ctx, func(chatID, chatType, text string) error {
+				if feishuClient.BindChatIDOnce(chatID) {
+					if err := st.SetKV("bound_chat_id", chatID); err != nil {
+						slog.Warn("保存绑定失败", "err", err)
+					}
+					slog.Info("🎉 监控群绑定成功", "chat_id", chatID, "chat_type", chatType)
+					// 发送确认卡片
+					card := feishu.NewCard("✅ TiboCheck 绑定成功", "green")
+					card.Markdown("本群已绑定为监控推送目标。\n\n后续重置通知、订阅提醒、每日摘要都会发到这里。")
+					card.Note("TiboCheck · " + version)
+					if err := feishuClient.SendCard(context.Background(), card); err != nil {
+						slog.Warn("发送绑定确认卡片失败", "err", err)
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				slog.Error("飞书长连接异常退出（请检查应用是否开启长连接模式并订阅 im.message.receive_v1 事件）", "err", err)
+			}
+		}()
+	}
 
 	// 各模块 goroutine
 	errCh := make(chan error, 4)
@@ -136,7 +179,16 @@ func main() {
 	}
 
 	// M2: sub2api 追踪 → M3: 引擎评估
+	var digest *engine.Digest
+	if eng != nil {
+		digestAtParsed, _ := time.Parse("15:04", cfg.Engine.DailyDigestAt)
+		digest = engine.NewDigest(eng, feishuClient, st, digestAtParsed)
+	}
+
 	if tracker != nil {
+		// -digest-now：捕获首个快照发完摘要即退出
+		firstSnap := make(chan *sub2api.Snapshot, 1)
+
 		go func() {
 			err := tracker.Run(ctx, func(snap *sub2api.Snapshot) {
 				if eng != nil {
@@ -145,19 +197,33 @@ func main() {
 					eng.Dispatch(ctx, alerts)
 				}
 				slog.Debug("sub2api 快照已更新", "accounts", len(snap.Accounts))
+				select {
+				case firstSnap <- snap:
+				default:
+				}
 			})
 			if err != nil {
 				errCh <- fmt.Errorf("sub2api tracker: %w", err)
 			}
 		}()
+
+		if *digestNow && digest != nil {
+			go func() {
+				select {
+				case snap := <-firstSnap:
+					digest.SendNow(ctx, snap)
+				case <-time.After(60 * time.Second):
+					slog.Error("等待快照超时（检查 Sub2API token）")
+				}
+				stop()
+			}()
+		}
 	} else {
 		slog.Info("sub2api 追踪未启用")
 	}
 
-	// M3: 每日摘要
-	if eng != nil {
-		digestAt, _ := time.Parse("15:04", cfg.Engine.DailyDigestAt)
-		digest := engine.NewDigest(eng, feishuClient, st, digestAt)
+	// M3: 每日摘要定时任务
+	if digest != nil && tracker != nil {
 		go func() {
 			if err := digest.Run(ctx, tracker.Latest); err != nil {
 				errCh <- fmt.Errorf("digest: %w", err)

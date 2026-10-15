@@ -4,6 +4,7 @@ package feishu
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // Card2.0 飞书卡片 JSON 2.0 的极简构建器。
@@ -24,10 +25,25 @@ type CardConfig struct {
 
 // CardHeader 卡片头。
 type CardHeader struct {
-	Title    CardText `json:"title"`
-	Subtitle *CardText `json:"subtitle,omitempty"`
-	Template string   `json:"template,omitempty"` // blue|turquoise|green|yellow|orange|red|carmine|violet|purple|indigo|grey
-	UdIcon   string   `json:"ud_icon,omitempty"`
+	Title       CardText      `json:"title"`
+	Subtitle    *CardText     `json:"subtitle,omitempty"`
+	Template    string        `json:"template,omitempty"` // blue|turquoise|green|yellow|orange|red|carmine|violet|purple|indigo|grey
+	TextTagList []HeaderTextTag `json:"text_tag_list,omitempty"`
+	Icon        *CardHeaderIcon `json:"icon,omitempty"`
+}
+
+// HeaderTextTag 标题后缀标签。
+type HeaderTextTag struct {
+	Tag    string      `json:"tag"` // text_tag
+	Text   CardText    `json:"text"`
+	Color  string      `json:"color"`
+}
+
+// CardHeaderIcon 标题前缀图标。
+type CardHeaderIcon struct {
+	Tag    string `json:"tag"` // standard_icon
+	Token  string `json:"token"`
+	Color  string `json:"color"`
 }
 
 // CardBody 卡片主体。
@@ -46,16 +62,48 @@ type CardElement struct {
 	Tag string `json:"tag"`
 
 	// markdown
-	Content string `json:"content,omitempty"`
+	Content  string `json:"content,omitempty"`
+	TextSize string `json:"text_size,omitempty"` // heading-0..2 | normal | footnote
 
-	// hr: 无字段
+	// table
+	PageSize         int               `json:"page_size,omitempty"`
+	RowHeight        string            `json:"row_height,omitempty"`
+	Columns          []TableColumn     `json:"columns,omitempty"`
+	Rows             []map[string]any  `json:"rows,omitempty"`
+	TableHeaderStyle *TableHeaderStyle `json:"header_style,omitempty"`
 
-	// note
-	Elements []CardText `json:"elements,omitempty"`
+	// chart
+	AspectRatio string         `json:"aspect_ratio,omitempty"`
+	ColorTheme  string         `json:"color_theme,omitempty"`
+	ChartSpec   map[string]any `json:"chart_spec,omitempty"`
+}
 
-	// column_set
-	FlexMode string        `json:"flex_mode,omitempty"` // bisect|trisect|custom
-	Columns  []CardColumn  `json:"columns,omitempty"`
+// TableColumn 表格列定义。
+type TableColumn struct {
+	Name           string      `json:"name"`           // 列标识
+	DisplayName    string      `json:"display_name"`   // 表头显示名
+	DataType       string      `json:"data_type"`      // text|lark_md|options|number|persons|date|markdown
+	Width          string      `json:"width,omitempty"`
+	HorizontalAlign string     `json:"horizontal_align,omitempty"`
+	Format         *NumberFormat `json:"format,omitempty"`
+	DateFormat     string      `json:"date_format,omitempty"`
+}
+
+// NumberFormat 数字列格式。
+type NumberFormat struct {
+	Symbol    string `json:"symbol,omitempty"`
+	Precision *int   `json:"precision,omitempty"`
+	Separator bool   `json:"separator,omitempty"`
+}
+
+// TableHeaderStyle 表头样式。
+type TableHeaderStyle struct {
+	TextAlign  string `json:"text_align,omitempty"`
+	TextSize   string `json:"text_size,omitempty"`
+	Background string `json:"background_style,omitempty"`
+	TextColor  string `json:"text_color,omitempty"`
+	Bold       bool   `json:"bold"`
+	Lines      int    `json:"lines,omitempty"`
 }
 
 // CardColumn column_set 中的列。
@@ -104,10 +152,80 @@ func (c *Card) HR() *Card {
 }
 
 // Note 追加备注（灰色小字）。
+// 注意：卡片 JSON 2.0 已不支持 note 元素，改用灰色 lark_md 实现。
 func (c *Card) Note(text string) *Card {
 	c.Body.Elements = append(c.Body.Elements, CardElement{
-		Tag:      "note",
-		Elements: []CardText{{Tag: "plain_text", Content: text}},
+		Tag:     "markdown",
+		Content: fmt.Sprintf("<font color='grey'>%s</font>", text),
+		TextSize: "normal",
+	})
+	return c
+}
+
+// Table 追加表格组件（2.0，支持分页/类型化列）。
+func (c *Card) Table(columns []TableColumn, rows []map[string]any, pageSize int) *Card {
+	if pageSize <= 0 {
+		pageSize = 10
+	}
+	c.Body.Elements = append(c.Body.Elements, CardElement{
+		Tag:       "table",
+		PageSize:  pageSize,
+		RowHeight: "low",
+		TableHeaderStyle: &TableHeaderStyle{
+			TextAlign:  "left",
+			TextSize:   "normal",
+			Background: "grey",
+			TextColor:  "grey",
+			Bold:       true,
+			Lines:      1,
+		},
+		Columns: columns,
+		Rows:         rows,
+	})
+	return c
+}
+
+// Chart 追加图表组件（基于 VChart spec）。
+func (c *Card) Chart(spec map[string]any, aspectRatio string) *Card {
+	c.Body.Elements = append(c.Body.Elements, CardElement{
+		Tag:         "chart",
+		AspectRatio: aspectRatio,
+		ColorTheme:  "brand",
+		ChartSpec:   spec,
+	})
+	return c
+}
+
+// OptionTag options 类型的单元格值（表格内彩色标签）。
+func OptionTag(text, color string) []map[string]string {
+	return []map[string]string{{"text": text, "color": color}}
+}
+
+// ProgressBar 生成文本进度条（█░）。
+func ProgressBar(pct float64) string {
+	const width = 8
+	filled := int(pct / 100 * width)
+	if filled > width {
+		filled = width
+	}
+	if filled < 0 {
+		filled = 0
+	}
+	return strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
+}
+
+// TextTag 追加标题后缀标签（最多 3 个）。
+func (c *Card) TextTag(text, color string) *Card {
+	if c.Header == nil {
+		c.Header = &CardHeader{}
+	}
+	if len(c.Header.TextTagList) >= 3 {
+		return c
+	}
+	c.Header.TextTagList = append(c.Header.TextTagList, HeaderTextTag{
+		Tag:   "text_tag",
+		Text:  CardText{Tag: "plain_text", Content: text},
+		Color: color,
 	})
 	return c
 }

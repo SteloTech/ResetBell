@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"tibocheck/internal/feishu"
+	"tibocheck/internal/store"
 	"tibocheck/internal/sub2api"
 )
 
@@ -48,6 +49,10 @@ func (m *mockStore) RecordUsage(accountID int64, windowKind string, usedPercent 
 
 func (m *mockStore) UsageTrend(accountID int64, windowKind string, lookback time.Duration) (float64, bool, error) {
 	return 0, false, nil
+}
+
+func (m *mockStore) UsageSeries(accountID int64, windowKind string, lookback time.Duration, maxPoints int) ([]store.UsagePoint, error) {
+	return nil, nil
 }
 
 func (m *mockStore) CleanupUsageHistory() error { return nil }
@@ -288,13 +293,33 @@ func TestDigestCard(t *testing.T) {
 		win(sub2api.Window5h, 30, time.Hour, 5*time.Hour),
 		win(sub2api.WindowWeekly, 60, 3*24*time.Hour, 7*24*time.Hour),
 	)
-	card := BuildDigestCard(&sub2api.Snapshot{Accounts: []*sub2api.Account{acc}, At: time.Now()})
+	card := BuildDigestCard(&sub2api.Snapshot{Accounts: []*sub2api.Account{acc}, At: time.Now()}, nil)
 	j, err := card.JSON()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if j[:12] != `{"schema":"2` {
 		t.Error("digest card not 2.0")
+	}
+	// 表格与标题标签
+	if !contains(j, `"tag":"table"`) || !contains(j, `"text_tag"`) {
+		t.Errorf("digest card missing table/text_tag: %s", j[:200])
+	}
+}
+
+func TestDigestCardWithChart(t *testing.T) {
+	acc := makeAccount(1, "A", "openai", win(sub2api.WindowWeekly, 60, 3*24*time.Hour, 7*24*time.Hour))
+	spec := map[string]any{
+		"type": "line",
+		"data": map[string]any{"values": []map[string]any{{"time": "t1", "value": 10, "serie": "A"}}},
+	}
+	card := BuildDigestCard(&sub2api.Snapshot{Accounts: []*sub2api.Account{acc}, At: time.Now()}, spec)
+	j, err := card.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(j, `"tag":"chart"`) || !contains(j, `"chart_spec"`) {
+		t.Errorf("digest card missing chart: %s", j[:300])
 	}
 }
 
@@ -362,4 +387,13 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func contains(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
 }

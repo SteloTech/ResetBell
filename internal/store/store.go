@@ -99,9 +99,14 @@ func (s *Store) CleanupReminderLog() error {
 
 // RecordUsage 记录一次窗口用量采样。
 func (s *Store) RecordUsage(accountID int64, windowKind string, usedPercent float64) error {
+	return s.RecordUsageAt(accountID, windowKind, usedPercent, time.Now())
+}
+
+// RecordUsageAt 记录一次指定时间的窗口用量采样。
+func (s *Store) RecordUsageAt(accountID int64, windowKind string, usedPercent float64, at time.Time) error {
 	_, err := s.db.Exec(
 		`INSERT INTO usage_history (account_id, window_kind, used_percent, recorded_at) VALUES (?, ?, ?, ?)`,
-		accountID, windowKind, usedPercent, time.Now().Unix(),
+		accountID, windowKind, usedPercent, at.Unix(),
 	)
 	return err
 }
@@ -147,6 +152,51 @@ func (s *Store) UsageTrend(accountID int64, windowKind string, lookback time.Dur
 		return 0, false, nil
 	}
 	return (last.pct - first.pct) / hours, true, nil
+}
+
+// UsagePoint 图表采样点。
+type UsagePoint struct {
+	At  time.Time
+	Pct float64
+}
+
+// UsageSeries 查询账号某窗口在 lookback 内的采样序列（用于趋势图）。
+// 每个时间桶取最后一次采样，最多 maxPoints 个点。
+func (s *Store) UsageSeries(accountID int64, windowKind string, lookback time.Duration, maxPoints int) ([]UsagePoint, error) {
+	if maxPoints <= 0 {
+		maxPoints = 48
+	}
+	bucket := lookback / time.Duration(maxPoints)
+	if bucket < time.Minute {
+		bucket = time.Minute
+	}
+	rows, err := s.db.Query(
+		`SELECT MAX(recorded_at), used_percent FROM (
+			SELECT recorded_at, used_percent,
+				(recorded_at / ?) AS bucket_id,
+				ROW_NUMBER() OVER (PARTITION BY (recorded_at / ?) ORDER BY recorded_at DESC) AS rn
+			FROM usage_history
+			WHERE account_id = ? AND window_kind = ? AND recorded_at > ?
+		) WHERE rn = 1 ORDER BY 1 ASC`,
+		int64(bucket.Seconds()), int64(bucket.Seconds()),
+		accountID, windowKind, time.Now().Add(-lookback).Unix(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []UsagePoint
+	for rows.Next() {
+		var p UsagePoint
+		var ts int64
+		if err := rows.Scan(&ts, &p.Pct); err != nil {
+			return nil, err
+		}
+		p.At = time.Unix(ts, 0)
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }
 
 // CleanupUsageHistory 清理过期历史（保留最近 14 天）。

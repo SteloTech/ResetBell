@@ -5,10 +5,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"tibocheck/internal/feishu"
+	"tibocheck/internal/store"
 	"tibocheck/internal/sub2api"
 )
 
@@ -64,6 +64,8 @@ type Store interface {
 	RecordUsage(accountID int64, windowKind string, usedPercent float64) error
 	GetKV(key string) (string, bool, error)
 	SetKV(key, value string) error
+	// UsageSeries 查询趋势采样（图表用）
+	UsageSeries(accountID int64, windowKind string, lookback time.Duration, maxPoints int) ([]store.UsagePoint, error)
 }
 
 // Engine 提醒引擎。
@@ -406,19 +408,6 @@ func fmtTime(t *time.Time) string {
 	return t.In(time.FixedZone("CST", 8*3600)).Format("01-02 15:04")
 }
 
-// progressBar 生成文本进度条。
-func progressBar(pct float64) string {
-	const width = 10
-	filled := int(pct / 100 * width)
-	if filled > width {
-		filled = width
-	}
-	if filled < 0 {
-		filled = 0
-	}
-	return strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
-}
-
 func accountLine(acc *sub2api.Account) string {
 	return fmt.Sprintf("**%s**（%s）", acc.Name, acc.Platform)
 }
@@ -427,7 +416,7 @@ func (e *Engine) cardGoodTime(acc *sub2api.Account, w *sub2api.Window, timePct f
 	card := feishu.NewCard("🟢 现在是好时机：额度快重置了", "green")
 	remain := w.TimeRemaining(now).Round(time.Minute)
 	md := fmt.Sprintf("%s 的 **%s 窗口**即将重置\n\n", accountLine(acc), windowLabel(w.Kind))
-	md += fmt.Sprintf("%s **%.0f%%** 已用（时间进度 %.0f%%）\n", progressBar(w.UsedPercent), w.UsedPercent, timePct)
+	md += fmt.Sprintf("%s **%.0f%%** 已用（时间进度 %.0f%%）\n", feishu.ProgressBar(w.UsedPercent), w.UsedPercent, timePct)
 	md += fmt.Sprintf("⏳ %s 后重置（%s）\n", remain, fmtTime(&w.ResetsAt))
 	md += "\n剩余额度即将清零，现在用正合适 💡"
 	card.Markdown(md)
@@ -438,7 +427,7 @@ func (e *Engine) cardGoodTime(acc *sub2api.Account, w *sub2api.Window, timePct f
 func (e *Engine) cardBurnFast(acc *sub2api.Account, w *sub2api.Window, timePct float64, now time.Time) *feishu.Card {
 	card := feishu.NewCard("🟠 烧得太快了", "orange")
 	md := fmt.Sprintf("%s 的 **%s 窗口**消耗过快\n\n", accountLine(acc), windowLabel(w.Kind))
-	md += fmt.Sprintf("%s **%.0f%%** 已用（时间进度才 %.0f%%）\n", progressBar(w.UsedPercent), w.UsedPercent, timePct)
+	md += fmt.Sprintf("%s **%.0f%%** 已用（时间进度才 %.0f%%）\n", feishu.ProgressBar(w.UsedPercent), w.UsedPercent, timePct)
 	md += fmt.Sprintf("⏳ 距重置还有 %s\n", w.TimeRemaining(now).Round(time.Minute))
 	card.Markdown(md)
 	card.Note("TiboCheck · Sub2API 用量提醒")
@@ -448,7 +437,7 @@ func (e *Engine) cardBurnFast(acc *sub2api.Account, w *sub2api.Window, timePct f
 func (e *Engine) cardWeeklyWarn(acc *sub2api.Account, w *sub2api.Window, timePct float64, now time.Time) *feishu.Card {
 	card := feishu.NewCard("🟡 周预算接近上限", "yellow")
 	md := fmt.Sprintf("%s 的 **%s 窗口**用量 %.0f%%\n\n", accountLine(acc), windowLabel(w.Kind), w.UsedPercent)
-	md += fmt.Sprintf("%s %.0f%%（时间进度 %.0f%%）\n", progressBar(w.UsedPercent), w.UsedPercent, timePct)
+	md += fmt.Sprintf("%s %.0f%%（时间进度 %.0f%%）\n", feishu.ProgressBar(w.UsedPercent), w.UsedPercent, timePct)
 	md += fmt.Sprintf("⏳ %s 重置\n", fmtTime(&w.ResetsAt))
 	card.Markdown(md)
 	card.Note("TiboCheck · Sub2API 用量提醒")
@@ -458,7 +447,7 @@ func (e *Engine) cardWeeklyWarn(acc *sub2api.Account, w *sub2api.Window, timePct
 func (e *Engine) cardUrgent(acc *sub2api.Account, w *sub2api.Window, timePct float64, now time.Time) *feishu.Card {
 	card := feishu.NewCard("🔴 额度即将耗尽", "red")
 	md := fmt.Sprintf("%s 的 **%s 窗口**用量已达 **%.0f%%**\n\n", accountLine(acc), windowLabel(w.Kind), w.UsedPercent)
-	md += fmt.Sprintf("%s %.0f%%\n", progressBar(w.UsedPercent), w.UsedPercent)
+	md += fmt.Sprintf("%s %.0f%%\n", feishu.ProgressBar(w.UsedPercent), w.UsedPercent)
 	md += fmt.Sprintf("⏳ %s 重置，建议切换其他账号\n", fmtTime(&w.ResetsAt))
 	card.Markdown(md)
 	card.Note("TiboCheck · Sub2API 用量提醒")
@@ -469,7 +458,7 @@ func (e *Engine) cardWindowBurn(acc *sub2api.Account, share float64, now time.Ti
 	card := feishu.NewCard("🟠 这一波 5h 吃掉不少周预算", "orange")
 	md := fmt.Sprintf("%s 当前 5h 窗口已消耗 **周预算的 %.1f%%**\n\n", accountLine(acc), share)
 	if w7 := acc.Window(sub2api.WindowWeekly); w7 != nil {
-		md += fmt.Sprintf("周预算总消耗：%s %.0f%%\n", progressBar(w7.UsedPercent), w7.UsedPercent)
+		md += fmt.Sprintf("周预算总消耗：%s %.0f%%\n", feishu.ProgressBar(w7.UsedPercent), w7.UsedPercent)
 		md += fmt.Sprintf("⏳ 周窗口 %s 重置\n", fmtTime(&w7.ResetsAt))
 	}
 	card.Markdown(md)
