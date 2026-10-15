@@ -1,0 +1,55 @@
+# TiboCheck 配置示例
+#
+# 使用前复制为 config.yaml 并填入真实值,或通过环境变量注入(${VAR} 在加载时展开)。
+#   cp config.yaml.example config.yaml
+# 真实密钥请走环境变量(.env 或 docker env_file),不要把 config.yaml 提交到仓库。
+
+feishu:
+  app_id: "${FEISHU_APP_ID}"
+  app_secret: "${FEISHU_APP_SECRET}"
+  chat_id: ""                # 留空进入绑定模式:私聊/群里发消息自动绑定并持久化
+  dry_run: false
+
+resets:
+  enabled: true
+  base_url: "https://codex-resets.com"
+  poll_interval: 30s
+  first_run_notify: false
+  events:                        # 事件级推送开关(删掉某行或设 false 即关闭)
+    reset_executed: true         # ✅ 新重置已执行
+    scheduled: true              # ⏳ 预告发布 / 撤回
+    watch: true                  # 👀 活跃观察(出现/升级/解除)
+
+sub2api:
+  enabled: true
+  base_url: "https://cli-o.lynn6.top"
+  admin_token: "${SUB2API_ADMIN_TOKEN}"   # admin- 前缀的 API key(x-api-key 头);旧 JWT 亦兼容
+  poll_interval: 2m
+  probe:
+    enabled: true
+    interval: 20m                # 周期兜底:全部账号轮一遍
+    stale_after: 30m             # 快照超过此时间补探测
+    min_gap: 5m                  # 单账号探测最小间隔
+
+engine:
+  enabled: true
+  daily_digest_at: "09:00"
+  digest_enabled: true           # 每日摘要卡片开关
+  rules:                         # 提醒规则开关(删掉某行或设 false 即关闭)
+    good_time: true              # 🟢 该用了(窗口快重置且用量落后)
+    burn_fast: true              # 🟠 烧太快(用量超前时间进度)
+    weekly_warn: true            # 🟡 用量告警(≥80%)
+    weekly_urgent: true          # 🔴 用量告急(≥95%)
+    window_burn: true            # 📊 单 5h 窗口吃掉过多 7d 预算
+    credits_expire: true         # 🏦 banked credits 临期
+    anomaly: true                # ⚠️ 账号异常 / 限流 / 凭据过期
+  windows:                       # 窗口粒度开关:比例类提醒只对开启的窗口生效
+    "5h": true                    # 只想看 7d 就改成 false
+    weekly: true
+    monthly: true
+
+store:
+  path: "data/tibocheck.db"      # SQLite 数据文件(docker 下落 ./data 卷)
+
+log:
+  level: "info"                  # debug / info / warn / error

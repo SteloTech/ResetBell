@@ -1,7 +1,10 @@
 config.yaml
 config.dryrun.yaml
+.env
 /tibocheck
 /digesttest
+/viewtest
+/data/
 *.db
 *.db-shm
 *.db-wal
