@@ -187,16 +187,12 @@ func BuildDigestCard(snap *sub2api.Snapshot, chartSpec map[string]any) *feishu.C
 			row["weekly"] = "—"
 		}
 
-		// 下次重置：取所有窗口中最早的重置时间
+		// 下次重置：以 7d 周预算窗口为准。
+		// 5h 窗口几小时就刷新一次，不代表账号的真实重置周期。
 		var nextReset *time.Time
-		for _, w := range acc.Windows {
-			if w.ResetsAt.IsZero() {
-				continue
-			}
-			t := w.ResetsAt
-			if nextReset == nil || t.Before(*nextReset) {
-				nextReset = &t
-			}
+		if wk := acc.Window(sub2api.WindowWeekly); wk != nil && !wk.ResetsAt.IsZero() {
+			t := wk.ResetsAt
+			nextReset = &t
 		}
 		if nextReset != nil {
 			d := nextReset.Sub(now)
