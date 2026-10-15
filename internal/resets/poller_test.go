@@ -1,6 +1,7 @@
 package resets
 
 import (
+	"strings"
 	"context"
 	"log/slog"
 	"testing"
@@ -192,4 +193,54 @@ func contains(s, sub string) bool {
 		}
 		return false
 	})()
+}
+
+// TestEventToggles 事件级开关：关闭 reset_executed 后不再推送重置卡片，
+// 但 watch/scheduled 事件不受影响。
+func TestEventToggles(t *testing.T) {
+	base := baseStatus()
+	next := &Status{}
+	next.Data.LatestReset = &Reset{ID: "reset-2", ResetType: "regular"} // 新重置
+	next.Data.ScheduledReset = &Scheduled{ID: "sched-1", ResetType: "regular", Text: "t"}
+
+	p := NewPoller(nil, &mockNotifier{}, time.Second, false, testLogger())
+	mn := p.notifier.(*mockNotifier)
+	p.SetEnabledEvents(map[string]bool{"reset_executed": true})
+
+	p.handle(context.Background(), base)
+	p.handle(context.Background(), next) // 触发新重置 + 新预告
+
+	// 只剩预告卡片（重置被关）
+	if len(mn.cards) != 1 {
+		t.Fatalf("关闭 reset_executed 后应只剩 1 张预告卡, got %d", len(mn.cards))
+	}
+	if !strings.Contains(mn.cards[0].Header.Title.Content, "预告") {
+		t.Errorf("剩下的应是预告卡, got %q", mn.cards[0].Header.Title.Content)
+	}
+}
+
+// TestEventTogglesWatch 关闭 watch 后 watch 事件不推送。
+func TestEventTogglesWatch(t *testing.T) {
+	base := baseStatus()
+	p := NewPoller(nil, &mockNotifier{}, time.Second, false, testLogger())
+	mn := p.notifier.(*mockNotifier)
+	p.SetEnabledEvents(map[string]bool{"watch": true})
+
+	p.handle(context.Background(), base)
+	p.handle(context.Background(), withWatch(baseStatus(), "strong", 78))
+
+	if len(mn.cards) != 0 {
+		t.Fatalf("关闭 watch 后不应推送, got %d 张", len(mn.cards))
+	}
+}
+
+// TestEventTogglesAllOn 未设置开关时全部推送（向后兼容）。
+func TestEventTogglesAllOn(t *testing.T) {
+	base := baseStatus()
+	next := &Status{}
+	next.Data.LatestReset = &Reset{ID: "reset-2", ResetType: "regular"}
+	mn := runPolls(t, false, base, next)
+	if len(mn.cards) != 1 {
+		t.Fatalf("默认应推送新重置卡, got %d", len(mn.cards))
+	}
 }

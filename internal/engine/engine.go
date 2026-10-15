@@ -39,6 +39,13 @@ type Rules struct {
 	BurnRateMinUsed float64
 	// 数据陈旧阈值：快照超过此时间不发比例类提醒
 	StaleAfter time.Duration
+
+	// 推送开关（空 = 全开）：
+	// DisabledRules 关闭的规则名（good_time/burn_fast/weekly_warn/weekly_urgent/
+	// window_burn/credits_expire/anomaly）；
+	// DisabledWindows 关闭的窗口类型（比例类提醒不对这些窗口生效）。
+	DisabledRules   map[string]bool
+	DisabledWindows map[sub2api.WindowKind]bool
 }
 
 // DefaultRules 默认阈值。
@@ -136,6 +143,10 @@ func (e *Engine) evalAccount(ctx context.Context, acc *sub2api.Account, now time
 // evalWindow 通用窗口规则：该用了 / 烧太快 / 告急。
 func (e *Engine) evalWindow(acc *sub2api.Account, w *sub2api.Window, now time.Time) []Alert {
 	var alerts []Alert
+	// 窗口粒度开关：被关闭的窗口类型不跑比例类提醒
+	if e.rules.DisabledWindows[w.Kind] {
+		return alerts
+	}
 	timePct := w.TimeProgress(now)
 	if timePct < 0 {
 		return alerts // 无法计算时间进度
@@ -231,6 +242,9 @@ func (e *Engine) evalResetCredits(acc *sub2api.Account, now time.Time) []Alert {
 // evalAnomalies 账号级异常。
 func (e *Engine) evalAnomalies(acc *sub2api.Account, now time.Time) []Alert {
 	var alerts []Alert
+	if e.rules.DisabledRules["anomaly"] {
+		return alerts
+	}
 
 	if acc.Status != "active" {
 		msg := fmt.Sprintf("账号状态异常：**%s**", acc.Status)
@@ -269,7 +283,11 @@ func (e *Engine) evalAnomalies(acc *sub2api.Account, now time.Time) []Alert {
 }
 
 // tryAlert 包装冷却判断：冷却期内返回 nil。
+// 同时承担规则开关拦截：DisabledRules 中的规则不产生提醒。
 func (e *Engine) tryAlert(rule string, acc *sub2api.Account, windowKey string, cooldown time.Duration, build func() *feishu.Card) *Alert {
+	if e.rules.DisabledRules[rule] {
+		return nil
+	}
 	dedup := fmt.Sprintf("%d|%s|%s", acc.ID, rule, windowKey)
 	if e.store != nil {
 		fired, err := e.store.ReminderFiredWithin(dedup, cooldown)

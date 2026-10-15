@@ -204,3 +204,62 @@ func TestSaveAndLoadResetsStatus(t *testing.T) {
 }
 
 var _ = feishu.NewCard
+
+// TestSettingsView 设置视图：正确渲染开/关状态，含三组分类。
+func TestSettingsView(t *testing.T) {
+	b := newTestBot(newFakeStore())
+	// 未设置时全部默认开启
+	card := b.SettingsView()
+	j, err := card.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"每日摘要", "该用了", "烧太快", "7 天周预算", "新重置已执行", "活跃观察"} {
+		if !strings.Contains(j, want) {
+			t.Errorf("设置视图缺少 %q", want)
+		}
+	}
+	if strings.Contains(j, "⭕") {
+		t.Error("默认应全开，不应有关闭标记")
+	}
+
+	// 部分关闭
+	b.SetSettings(PushSettings{
+		Digest:  false,
+		Rules:   map[string]bool{"good_time": false, "burn_fast": true},
+		Windows: map[string]bool{"5h": false},
+		Resets:  map[string]bool{"watch": false},
+	})
+	j, err = b.SettingsView().JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(j, "⭕") {
+		t.Error("关闭项应显示 ⭕")
+	}
+	if !strings.Contains(j, "✅") {
+		t.Error("开启项应显示 ✅")
+	}
+}
+
+// TestMenuCardHasSettingsButton 菜单卡片含推送设置入口（三个按钮一行）。
+func TestMenuCardHasSettingsButton(t *testing.T) {
+	b := newTestBot(newFakeStore())
+	j, err := b.MenuCard().JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"订阅总览", "Codex 重置", "推送设置", "column_set"} {
+		if !strings.Contains(j, want) {
+			t.Errorf("菜单卡片缺少 %q", want)
+		}
+	}
+}
+
+// TestSettingsRoute 设置视图路由（按钮 + 文本指令）。
+func TestSettingsRoute(t *testing.T) {
+	b := newTestBot(newFakeStore())
+	if _, card := b.HandleCardAction(map[string]any{"action": "view_settings"}, "m1"); card == nil {
+		t.Error("view_settings 应返回卡片")
+	}
+}

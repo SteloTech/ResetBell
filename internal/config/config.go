@@ -33,6 +33,20 @@ type ResetsConfig struct {
 	BaseURL        string        `yaml:"base_url"`
 	PollInterval   time.Duration `yaml:"poll_interval"`
 	FirstRunNotify bool          `yaml:"first_run_notify"`
+	// Events 各类重置事件推送开关（nil = 默认开启）。
+	Events ResetsEventToggles `yaml:"events"`
+}
+
+// ResetsEventToggles resets 事件推送开关。
+type ResetsEventToggles struct {
+	ResetExecuted *bool `yaml:"reset_executed"` // 新重置已执行
+	Scheduled     *bool `yaml:"scheduled"`      // 新预告 / 预告撤回
+	Watch         *bool `yaml:"watch"`          // 活跃观察（出现/升级/解除）
+}
+
+// ToggleOn 开关值解析：nil 视为开启（未配置 = 默认推送）。
+func ToggleOn(p *bool) bool {
+	return p == nil || *p
 }
 
 // LogConfig 日志配置。
@@ -65,6 +79,32 @@ type EngineConfig struct {
 	WeeklyUrgent   *float64 `yaml:"weekly_urgent"`   // 默认 95
 	LowUseGap      *float64 `yaml:"low_use_gap"`     // 默认 30（百分点）
 	BurnFastGap    *float64 `yaml:"burn_fast_gap"`   // 默认 20（百分点）
+
+	// DigestEnabled 每日摘要推送开关（nil = 默认开启）。
+	DigestEnabled *bool `yaml:"digest_enabled"`
+	// Rules 各类提醒规则开关（nil = 默认开启）。
+	Rules EngineRuleToggles `yaml:"rules"`
+	// Windows 窗口粒度开关：比例类提醒只对开启的窗口类型生效
+	// （如只留 weekly，5h 窗口就不推 good_time/burn_fast/用量告警）。
+	Windows EngineWindowToggles `yaml:"windows"`
+}
+
+// EngineRuleToggles 引擎规则开关（nil = 默认开启）。
+type EngineRuleToggles struct {
+	GoodTime      *bool `yaml:"good_time"`      // 🟢 该用了
+	BurnFast      *bool `yaml:"burn_fast"`      // 🟠 烧太快
+	WeeklyWarn    *bool `yaml:"weekly_warn"`    // 🟡 用量告警
+	WeeklyUrgent  *bool `yaml:"weekly_urgent"`  // 🔴 用量告急
+	WindowBurn    *bool `yaml:"window_burn"`    // 📊 单 5h 窗口吃掉过多 7d 预算
+	CreditsExpire *bool `yaml:"credits_expire"` // 🏦 banked credits 临期
+	Anomaly       *bool `yaml:"anomaly"`        // ⚠️ 账号异常/限流/凭据过期
+}
+
+// EngineWindowToggles 窗口粒度开关（nil = 默认开启）。
+type EngineWindowToggles struct {
+	FiveHour *bool `yaml:"5h"`
+	Weekly   *bool `yaml:"weekly"`
+	Monthly  *bool `yaml:"monthly"`
 }
 
 // StoreConfig 存储配置。

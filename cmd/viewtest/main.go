@@ -63,6 +63,38 @@ func main() {
 	println("快照就绪:", len(snap.Accounts), "个账号")
 
 	b := bot.New(client, tracker, st, logger, "viewtest")
+	// 真实推送设置（与主进程一致）
+	on := func(p *bool) bool { return p == nil || *p }
+	b.SetSettings(bot.PushSettings{
+		Digest: on(cfg.Engine.DigestEnabled),
+		Rules: map[string]bool{
+			"good_time":      on(cfg.Engine.Rules.GoodTime),
+			"burn_fast":      on(cfg.Engine.Rules.BurnFast),
+			"weekly_warn":    on(cfg.Engine.Rules.WeeklyWarn),
+			"weekly_urgent":  on(cfg.Engine.Rules.WeeklyUrgent),
+			"window_burn":    on(cfg.Engine.Rules.WindowBurn),
+			"credits_expire": on(cfg.Engine.Rules.CreditsExpire),
+			"anomaly":        on(cfg.Engine.Rules.Anomaly),
+		},
+		Windows: map[string]bool{
+			"5h":      on(cfg.Engine.Windows.FiveHour),
+			"weekly":  on(cfg.Engine.Windows.Weekly),
+			"monthly": on(cfg.Engine.Windows.Monthly),
+		},
+		Resets: map[string]bool{
+			"reset_executed": on(cfg.Resets.Events.ResetExecuted),
+			"scheduled":      on(cfg.Resets.Events.Scheduled),
+			"watch":          on(cfg.Resets.Events.Watch),
+		},
+	})
+	if err := client.SendCard(context.Background(), b.MenuCard()); err != nil {
+		panic(err)
+	}
+	println("menu card sent")
+	if err := client.SendCard(context.Background(), b.SettingsView()); err != nil {
+		panic(err)
+	}
+	println("settings view sent")
 	if err := client.SendCard(context.Background(), b.AccountsView()); err != nil {
 		panic(err)
 	}

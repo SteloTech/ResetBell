@@ -184,6 +184,28 @@ func main() {
 
 	// 交互机器人就绪（tracker/engine 均已创建）
 	botInstance = bot.New(feishuClient, tracker, st, logger, version)
+	botInstance.SetSettings(bot.PushSettings{
+		Digest: config.ToggleOn(cfg.Engine.DigestEnabled),
+		Rules: map[string]bool{
+			"good_time":      config.ToggleOn(cfg.Engine.Rules.GoodTime),
+			"burn_fast":      config.ToggleOn(cfg.Engine.Rules.BurnFast),
+			"weekly_warn":    config.ToggleOn(cfg.Engine.Rules.WeeklyWarn),
+			"weekly_urgent":  config.ToggleOn(cfg.Engine.Rules.WeeklyUrgent),
+			"window_burn":    config.ToggleOn(cfg.Engine.Rules.WindowBurn),
+			"credits_expire": config.ToggleOn(cfg.Engine.Rules.CreditsExpire),
+			"anomaly":        config.ToggleOn(cfg.Engine.Rules.Anomaly),
+		},
+		Windows: map[string]bool{
+			"5h":      config.ToggleOn(cfg.Engine.Windows.FiveHour),
+			"weekly":  config.ToggleOn(cfg.Engine.Windows.Weekly),
+			"monthly": config.ToggleOn(cfg.Engine.Windows.Monthly),
+		},
+		Resets: map[string]bool{
+			"reset_executed": config.ToggleOn(cfg.Resets.Events.ResetExecuted),
+			"scheduled":      config.ToggleOn(cfg.Resets.Events.Scheduled),
+			"watch":          config.ToggleOn(cfg.Resets.Events.Watch),
+		},
+	})
 
 	if cfg.Engine.Enabled && tracker != nil {
 		rules := engine.DefaultRules()
@@ -199,14 +221,32 @@ func main() {
 		if cfg.Engine.BurnFastGap != nil {
 			rules.BurnFastGap = *cfg.Engine.BurnFastGap
 		}
+		rules.DisabledRules = disabledRulesFromConfig(&cfg.Engine)
+		rules.DisabledWindows = disabledWindowsFromConfig(&cfg.Engine)
+		if n := len(rules.DisabledRules); n > 0 {
+			names := make([]string, 0, n)
+			for k := range rules.DisabledRules {
+				names = append(names, k)
+			}
+			slog.Info("部分提醒规则已关闭", "rules", names)
+		}
+		if n := len(rules.DisabledWindows); n > 0 {
+			kinds := make([]string, 0, n)
+			for k := range rules.DisabledWindows {
+				kinds = append(kinds, string(k))
+			}
+			slog.Info("部分窗口类型的比例提醒已关闭", "windows", kinds)
+		}
 		eng = engine.New(rules, st, feishuClient, tracker, logger)
 	}
 
 	// M2: sub2api 追踪 → M3: 引擎评估
 	var digest *engine.Digest
-	if eng != nil {
+	if eng != nil && config.ToggleOn(cfg.Engine.DigestEnabled) {
 		digestAtParsed, _ := time.Parse("15:04", cfg.Engine.DailyDigestAt)
 		digest = engine.NewDigest(eng, feishuClient, st, digestAtParsed)
+	} else if eng != nil {
+		slog.Info("每日摘要推送已关闭")
 	}
 
 	if tracker != nil {
@@ -271,6 +311,25 @@ func main() {
 		}
 		poller := resets.NewPoller(resetsClient, feishuClient, cfg.Resets.PollInterval, firstRunNotify, logger)
 		poller.OnStatus(botInstance.SaveResetsStatus)
+		// 事件级推送开关
+		resetsDisabled := map[string]bool{}
+		for name, on := range map[string]*bool{
+			"reset_executed": cfg.Resets.Events.ResetExecuted,
+			"scheduled":      cfg.Resets.Events.Scheduled,
+			"watch":          cfg.Resets.Events.Watch,
+		} {
+			if !config.ToggleOn(on) {
+				resetsDisabled[name] = true
+			}
+		}
+		if len(resetsDisabled) > 0 {
+			names := make([]string, 0, len(resetsDisabled))
+			for k := range resetsDisabled {
+				names = append(names, k)
+			}
+			slog.Info("部分重置事件推送已关闭", "events", names)
+		}
+		poller.SetEnabledEvents(resetsDisabled)
 		go func() {
 			if err := poller.Run(ctx); err != nil {
 				errCh <- fmt.Errorf("resets poller: %w", err)
@@ -291,4 +350,38 @@ func main() {
 	// 给在途请求一点时间
 	time.Sleep(500 * time.Millisecond)
 	slog.Info("TiboCheck 已退出")
+}
+
+// disabledRulesFromConfig 把配置里的规则开关翻成关闭表（nil/true = 开启，不入表）。
+func disabledRulesFromConfig(cfg *config.EngineConfig) map[string]bool {
+	disabled := map[string]bool{}
+	for name, on := range map[string]*bool{
+		"good_time":      cfg.Rules.GoodTime,
+		"burn_fast":      cfg.Rules.BurnFast,
+		"weekly_warn":    cfg.Rules.WeeklyWarn,
+		"weekly_urgent":  cfg.Rules.WeeklyUrgent,
+		"window_burn":    cfg.Rules.WindowBurn,
+		"credits_expire": cfg.Rules.CreditsExpire,
+		"anomaly":        cfg.Rules.Anomaly,
+	} {
+		if !config.ToggleOn(on) {
+			disabled[name] = true
+		}
+	}
+	return disabled
+}
+
+// disabledWindowsFromConfig 把配置里的窗口开关翻成关闭表。
+func disabledWindowsFromConfig(cfg *config.EngineConfig) map[sub2api.WindowKind]bool {
+	disabled := map[sub2api.WindowKind]bool{}
+	for kind, on := range map[sub2api.WindowKind]*bool{
+		sub2api.Window5h:      cfg.Windows.FiveHour,
+		sub2api.WindowWeekly:  cfg.Windows.Weekly,
+		sub2api.WindowMonthly: cfg.Windows.Monthly,
+	} {
+		if !config.ToggleOn(on) {
+			disabled[kind] = true
+		}
+	}
+	return disabled
 }

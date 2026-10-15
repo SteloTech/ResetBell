@@ -452,3 +452,89 @@ func contains(s, sub string) bool {
 	}
 	return false
 }
+
+// TestRuleToggleDisabled 规则开关：关闭 good_time 后不再触发。
+func TestRuleToggleDisabled(t *testing.T) {
+	st := newMockStore()
+	e := newTestEngine(st)
+	e.rules.DisabledRules = map[string]bool{"good_time": true}
+
+	acc := makeAccount(1, "A", "kimi", win(sub2api.Window5h, 20, time.Hour, 5*time.Hour))
+	alerts := e.Evaluate(context.Background(), &sub2api.Snapshot{Accounts: []*sub2api.Account{acc}})
+	for _, a := range alerts {
+		if a.Rule == "good_time" {
+			t.Fatal("good_time 被关闭后不应触发")
+		}
+	}
+}
+
+// TestWindowToggleDisabled 窗口开关：关闭 5h 后，5h 窗口的比例提醒不再触发，
+// 但 weekly 窗口的同类提醒不受影响。
+func TestWindowToggleDisabled(t *testing.T) {
+	st := newMockStore()
+	e := newTestEngine(st)
+	e.rules.DisabledWindows = map[sub2api.WindowKind]bool{sub2api.Window5h: true}
+
+	// 5h 窗口：用量 96%（会触发 weekly_urgent 口径的告急）+ 该用了条件
+	acc := makeAccount(1, "A", "kimi",
+		win(sub2api.Window5h, 96, time.Hour, 5*time.Hour),
+		win(sub2api.WindowWeekly, 20, 6*24*time.Hour, 7*24*time.Hour),
+	)
+	alerts := e.Evaluate(context.Background(), &sub2api.Snapshot{Accounts: []*sub2api.Account{acc}})
+	for _, a := range alerts {
+		if a.Rule == "good_time" || a.Rule == "weekly_urgent" || a.Rule == "weekly_warn" {
+			t.Fatalf("5h 窗口关闭后不应触发 %s", a.Rule)
+		}
+	}
+
+	// weekly 窗口的告警不受影响
+	e2 := newTestEngine(newMockStore())
+	e2.rules.DisabledWindows = map[sub2api.WindowKind]bool{sub2api.Window5h: true}
+	acc2 := makeAccount(1, "A", "kimi", win(sub2api.WindowWeekly, 85, 6*24*time.Hour, 7*24*time.Hour))
+	alerts2 := e2.Evaluate(context.Background(), &sub2api.Snapshot{Accounts: []*sub2api.Account{acc2}})
+	found := false
+	for _, a := range alerts2 {
+		if a.Rule == "weekly_warn" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("weekly 窗口应正常触发 weekly_warn, got %v", rulesOf(alerts2))
+	}
+}
+
+// TestAnomalyToggleDisabled anomaly 总开关：关闭后账号异常不推送。
+func TestAnomalyToggleDisabled(t *testing.T) {
+	st := newMockStore()
+	e := newTestEngine(st)
+	e.rules.DisabledRules = map[string]bool{"anomaly": true}
+
+	acc := makeAccount(1, "A", "kimi")
+	acc.Status = "error"
+	alerts := e.Evaluate(context.Background(), &sub2api.Snapshot{Accounts: []*sub2api.Account{acc}})
+	for _, a := range alerts {
+		if a.Rule == "anomaly_status" {
+			t.Fatal("anomaly 关闭后不应触发异常提醒")
+		}
+	}
+}
+
+// TestWindowBurnToggleDisabled window_burn 开关（codex 专属规则）。
+func TestWindowBurnToggleDisabled(t *testing.T) {
+	st := newMockStore()
+	e := newTestEngine(st)
+	e.rules.DisabledRules = map[string]bool{"window_burn": true}
+
+	ratio := 400.0
+	acc := makeAccount(1, "A", "openai",
+		win(sub2api.Window5h, 60, time.Hour, 5*time.Hour),
+		win(sub2api.WindowWeekly, 20, 6*24*time.Hour, 7*24*time.Hour),
+	)
+	acc.PrimaryOverSecondary = &ratio
+	alerts := e.Evaluate(context.Background(), &sub2api.Snapshot{Accounts: []*sub2api.Account{acc}})
+	for _, a := range alerts {
+		if a.Rule == "window_burn" {
+			t.Fatal("window_burn 关闭后不应触发")
+		}
+	}
+}

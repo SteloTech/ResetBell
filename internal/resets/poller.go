@@ -23,6 +23,7 @@ type Poller struct {
 	firstRunNotify bool
 	logger         *slog.Logger
 	onStatus       func(status *Status) // 每次成功拉取后回调（持久化用）
+	enabledEvents  map[string]bool      // 关闭的事件类型（空 = 全开）
 
 	// 上次观察到的状态（用于 diff）
 	lastLatestResetID    string
@@ -43,6 +44,17 @@ func NewPoller(client *Client, notifier Notifier, interval time.Duration, firstR
 		firstRunNotify: firstRunNotify,
 		logger:         logger,
 	}
+}
+
+// SetEnabledEvents 设置关闭的事件类型集合（reset_executed / scheduled / watch）。
+// 传入的集合中的事件不推送；传 nil 全部开启。
+func (p *Poller) SetEnabledEvents(disabled map[string]bool) {
+	p.enabledEvents = disabled
+}
+
+// eventEnabled 事件类型是否推送（默认开启）。
+func (p *Poller) eventEnabled(event string) bool {
+	return !p.enabledEvents[event]
 }
 
 // OnStatus 注册状态回调（每次成功拉取后触发，用于持久化最新状态）。
@@ -150,19 +162,28 @@ func (p *Poller) detectAndNotify(ctx context.Context, status *Status) {
 
 	// 1. 新的重置已执行
 	if d.LatestReset != nil && d.LatestReset.ID != p.lastLatestResetID {
-		p.notifyResetExecuted(ctx, d.LatestReset, d.ScheduledReset)
+		if p.eventEnabled("reset_executed") {
+			p.notifyResetExecuted(ctx, d.LatestReset, d.ScheduledReset)
+		}
 	}
 
 	// 2. 新的预告（或预告更新）
 	if d.ScheduledReset != nil && d.ScheduledReset.ID != p.lastScheduledID {
-		p.notifyScheduled(ctx, d.ScheduledReset)
+		if p.eventEnabled("scheduled") {
+			p.notifyScheduled(ctx, d.ScheduledReset)
+		}
 	}
 	// 已在基线中的预告被撤回（消失）也提示
 	if d.ScheduledReset == nil && p.lastScheduledID != "" {
-		p.notifyScheduledCleared(ctx)
+		if p.eventEnabled("scheduled") {
+			p.notifyScheduledCleared(ctx)
+		}
 	}
 
 	// 3. watch 变化
+	if !p.eventEnabled("watch") {
+		return
+	}
 	w := d.ActiveWatch
 	switch {
 	case w != nil && !p.watchActive:

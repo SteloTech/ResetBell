@@ -19,11 +19,20 @@ import (
 
 // Bot 交互机器人：处理文本指令与卡片按钮回调。
 type Bot struct {
-	client  *feishu.Client
-	tracker *sub2api.Tracker
-	st      engine.Store
-	logger  *slog.Logger
-	version string
+	client   *feishu.Client
+	tracker  *sub2api.Tracker
+	st       engine.Store
+	logger   *slog.Logger
+	version  string
+	settings PushSettings
+}
+
+// PushSettings 推送设置快照（设置视图展示 + 后续交互改调用）。
+type PushSettings struct {
+	Digest  bool              // 每日摘要
+	Rules   map[string]bool   // 引擎规则 → 是否推送
+	Windows map[string]bool   // 窗口类型 → 比例提醒是否推送
+	Resets  map[string]bool   // resets 事件 → 是否推送
 }
 
 // New 创建机器人。
@@ -31,7 +40,32 @@ func New(client *feishu.Client, tracker *sub2api.Tracker, st engine.Store, logge
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Bot{client: client, tracker: tracker, st: st, logger: logger, version: version}
+	return &Bot{
+		client:   client,
+		tracker:  tracker,
+		st:       st,
+		logger:   logger,
+		version:  version,
+		settings: defaultPushSettings(),
+	}
+}
+
+// defaultPushSettings 默认全部开启（未配置 config 时的兜底展示）。
+func defaultPushSettings() PushSettings {
+	return PushSettings{
+		Digest: true,
+		Rules: map[string]bool{
+			"good_time": true, "burn_fast": true, "weekly_warn": true,
+			"weekly_urgent": true, "window_burn": true, "credits_expire": true, "anomaly": true,
+		},
+		Windows: map[string]bool{"5h": true, "weekly": true, "monthly": true},
+		Resets:  map[string]bool{"reset_executed": true, "scheduled": true, "watch": true},
+	}
+}
+
+// SetSettings 更新推送设置快照。
+func (b *Bot) SetSettings(s PushSettings) {
+	b.settings = s
 }
 
 // ---- 持久化的 resets 状态 ----
@@ -76,6 +110,8 @@ func (b *Bot) HandleMessage(ctx context.Context, chatID, chatType, text string) 
 		return b.client.SendCard(ctx, b.AccountsView())
 	case "重置", "resets", "/resets":
 		return b.client.SendCard(ctx, b.ResetsView())
+	case "设置", "推送", "settings", "/settings":
+		return b.client.SendCard(ctx, b.SettingsView())
 	}
 	return nil
 }
@@ -92,6 +128,8 @@ func (b *Bot) HandleCardAction(value map[string]any, messageID string) (string, 
 		return "订阅总览", b.AccountsView()
 	case "view_resets":
 		return "Codex 重置状态", b.ResetsView()
+	case "view_settings":
+		return "推送设置", b.SettingsView()
 	case "refresh_resets":
 		return "已刷新", b.ResetsView()
 	}
@@ -106,9 +144,102 @@ func (b *Bot) MenuCard() *feishu.Card {
 	card := feishu.NewCard("🤖 TiboCheck 控制台", "blue")
 	card.Subtitle("AI 订阅与 Codex 重置监控")
 	card.Markdown("点击按钮查看对应信息：")
-	card.Button("📋 订阅总览", "primary_filled", "view_accounts", nil)
-	card.Button("🛰️ Codex 重置", "primary", "view_resets", nil)
+	card.ButtonRow([]feishu.ButtonSpec{
+		{Text: "📋 订阅总览", Type: "primary_filled", Size: "small", Action: "view_accounts"},
+		{Text: "🛰️ Codex 重置", Type: "primary", Size: "small", Action: "view_resets"},
+		{Text: "⚙️ 推送设置", Type: "default", Size: "small", Action: "view_settings"},
+	})
 	card.Note("发送「菜单」随时唤起 · " + b.version)
+	return card
+}
+
+// 规则展示名（设置视图用）。
+var ruleLabels = []struct {
+	key   string
+	label string
+}{
+	{"good_time", "🟢 该用了（窗口快重置且用量落后）"},
+	{"burn_fast", "🟠 烧太快（用量超前时间进度）"},
+	{"weekly_warn", "🟡 用量告警（≥80%）"},
+	{"weekly_urgent", "🔴 用量告急（≥95%）"},
+	{"window_burn", "📊 单 5h 窗口吃掉过多 7d 预算"},
+	{"credits_expire", "🏦 banked credits 临期"},
+	{"anomaly", "⚠️ 账号异常 / 限流 / 凭据过期"},
+}
+
+// windowLabels 窗口类型展示名。
+var windowLabels = []struct {
+	key   string
+	label string
+}{
+	{"5h", "5 小时窗口"},
+	{"weekly", "7 天周预算"},
+	{"monthly", "月度计费周期"},
+}
+
+// resetsEventLabels resets 事件展示名。
+var resetsEventLabels = []struct {
+	key   string
+	label string
+}{
+	{"reset_executed", "✅ 新重置已执行"},
+	{"scheduled", "⏳ 预告发布 / 撤回"},
+	{"watch", "👀 活跃观察（出现/升级/解除）"},
+}
+
+// SettingsView 推送设置视图：当前各类通知的开关状态。
+func (b *Bot) SettingsView() *feishu.Card {
+	card := feishu.NewCard("⚙️ 推送设置", "grey")
+	card.Subtitle("当前各类通知的开关状态")
+
+	onOff := func(on bool) string {
+		if on {
+			return "✅"
+		}
+		return "⭕"
+	}
+
+	md := "**每日摘要**\n"
+	md += onOff(b.settings.Digest) + " 每日订阅摘要卡片\n"
+
+	md += "\n**用量提醒规则**\n"
+	for _, r := range ruleLabels {
+		on := true
+		if b.settings.Rules != nil {
+			if v, ok := b.settings.Rules[r.key]; ok {
+				on = v
+			}
+		}
+		md += onOff(on) + " " + r.label + "\n"
+	}
+
+	md += "\n**窗口粒度**（比例类提醒只对开启的窗口生效）\n"
+	for _, w := range windowLabels {
+		on := true
+		if b.settings.Windows != nil {
+			if v, ok := b.settings.Windows[w.key]; ok {
+				on = v
+			}
+		}
+		md += onOff(on) + " " + w.label + "\n"
+	}
+
+	md += "\n**Codex 重置事件**\n"
+	for _, e := range resetsEventLabels {
+		on := true
+		if b.settings.Resets != nil {
+			if v, ok := b.settings.Resets[e.key]; ok {
+				on = v
+			}
+		}
+		md += onOff(on) + " " + e.label + "\n"
+	}
+
+	card.Markdown(md)
+	card.ButtonRow([]feishu.ButtonSpec{
+		{Text: "↩️ 返回菜单", Type: "default", Size: "small", Action: "menu"},
+	})
+	card.Note("修改 config.yaml 中 engine/resets 段落后重启生效 · TiboCheck " + b.version)
 	return card
 }
 
