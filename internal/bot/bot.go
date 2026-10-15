@@ -269,20 +269,20 @@ func (b *Bot) ResetsView() *feishu.Card {
 		card.Markdown(md)
 	}
 
-	// ---- 底部按钮：链接行 + 操作行（各并排一行） ----
-	linkRow := []feishu.ButtonSpec{
-		{Text: "📅 重置日历", Type: "default", URL: "https://codex-resets.com"},
+	// ---- 底部按钮：四个入口并排一行 ----
+	row := []feishu.ButtonSpec{
+		{Text: "📅 重置日历", Type: "default", Size: "small", URL: "https://codex-resets.com"},
 	}
 	if d.LatestReset != nil && d.LatestReset.Source.URL != "" {
-		linkRow = append(linkRow, feishu.ButtonSpec{
-			Text: "🐦 推文原址", Type: "default", URL: d.LatestReset.Source.URL,
+		row = append(row, feishu.ButtonSpec{
+			Text: "🐦 推文原址", Type: "default", Size: "small", URL: d.LatestReset.Source.URL,
 		})
 	}
-	card.ButtonRow(linkRow)
-	card.ButtonRow([]feishu.ButtonSpec{
-		{Text: "🔄 刷新", Type: "primary", Action: "refresh_resets"},
-		{Text: "↩️ 返回菜单", Type: "default", Action: "menu"},
-	})
+	row = append(row,
+		feishu.ButtonSpec{Text: "🔄 刷新", Type: "primary", Size: "small", Action: "refresh_resets"},
+		feishu.ButtonSpec{Text: "↩️ 返回菜单", Type: "default", Size: "small", Action: "menu"},
+	)
+	card.ButtonRow(row)
 	card.Note("Data from codex-resets.com · Watch 为 AI 预测，非官方承诺")
 	return card
 }

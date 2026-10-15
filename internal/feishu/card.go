@@ -260,6 +260,7 @@ func (c *Card) ButtonURL(text, buttonType, url string) *Card {
 type ButtonSpec struct {
 	Text   string // 按钮文字
 	Type   string // 按钮样式
+	Size   string // 字号：tiny|small|medium|large（空则 medium）
 	Action string // 回调动作（callback 按钮）；URL 为空时生效
 	URL    string // 跳转链接（open_url 按钮）；非空时优先
 }
@@ -268,10 +269,14 @@ type ButtonSpec struct {
 func (c *Card) ButtonRow(specs []ButtonSpec) *Card {
 	cols := make([]CardColumn, 0, len(specs))
 	for _, s := range specs {
+		size := s.Size
+		if size == "" {
+			size = "medium"
+		}
 		el := CardElement{
 			Tag:         "button",
 			ButtonType:  s.Type,
-			ButtonSize:  "medium",
+			ButtonSize:  size,
 			ButtonWidth: "fill",
 			Text:        &CardText{Tag: "plain_text", Content: s.Text},
 		}
