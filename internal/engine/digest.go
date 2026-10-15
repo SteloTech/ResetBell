@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"tibocheck/internal/feishu"
@@ -154,6 +156,9 @@ func BuildDigestCard(snap *sub2api.Snapshot, chartSpec map[string]any) *feishu.C
 	_ = activeCount
 
 	// ---- 账号表格 ----
+	// 费率池：按平台分桶的中位费率（预估剩余用，口径同 Sub2API 前端）
+	pools := sub2api.BuildRatePools(snap.Accounts, sub2api.WindowWeekly)
+
 	columns := []feishu.TableColumn{
 		{Name: "name", DisplayName: "账号", DataType: "text"},
 		{Name: "platform", DisplayName: "平台", DataType: "options"},
@@ -181,8 +186,11 @@ func BuildDigestCard(snap *sub2api.Snapshot, chartSpec map[string]any) *feishu.C
 		} else {
 			row["w5h"] = "—"
 		}
-		if wk := acc.Window(sub2api.WindowWeekly); wk != nil {
-			row["weekly"] = fmt.Sprintf("<font color='%s'>%.0f%%</font>", pctColor(wk.UsedPercent), wk.UsedPercent)
+		var wk *sub2api.Window
+		if w := acc.Window(sub2api.WindowWeekly); w != nil {
+			wk = w
+			// 周预算：已用百分比 + 括号内预估剩余（美元估算 / 显式配额）
+			row["weekly"] = weeklyCell(w, pools.For(acc.Platform))
 		} else {
 			row["weekly"] = "—"
 		}
@@ -190,7 +198,7 @@ func BuildDigestCard(snap *sub2api.Snapshot, chartSpec map[string]any) *feishu.C
 		// 下次重置：以 7d 周预算窗口为准。
 		// 5h 窗口几小时就刷新一次，不代表账号的真实重置周期。
 		var nextReset *time.Time
-		if wk := acc.Window(sub2api.WindowWeekly); wk != nil && !wk.ResetsAt.IsZero() {
+		if wk != nil && !wk.ResetsAt.IsZero() {
 			t := wk.ResetsAt
 			nextReset = &t
 		}
@@ -208,6 +216,16 @@ func BuildDigestCard(snap *sub2api.Snapshot, chartSpec map[string]any) *feishu.C
 		rows = append(rows, row)
 	}
 	card.Table(columns, rows, 10)
+
+	// ---- 平台预估剩余合计（中位费率口径） ----
+	if totals := pools.PoolEstimatedRemaining(snap.Accounts, sub2api.WindowWeekly); len(totals) > 0 {
+		parts := make([]string, 0, len(totals))
+		for platform, total := range totals {
+			parts = append(parts, fmt.Sprintf("%s ~%s", feishu.DisplayPlatform(platform), money(total)))
+		}
+		sort.Strings(parts)
+		card.Markdown(fmt.Sprintf("**💰 周预算预估剩余合计**：%s", strings.Join(parts, " · ")))
+	}
 
 	// ---- 周预算进度条（linearProgress：每账号一根彩色进度条） ----
 	if bars := buildProgressBars(snap); bars != nil {
@@ -243,6 +261,61 @@ func BuildDigestCard(snap *sub2api.Snapshot, chartSpec map[string]any) *feishu.C
 }
 
 func cstZone() *time.Location { return time.FixedZone("CST", 8*3600) }
+
+// weeklyCell 周预算列内容：已用百分比 + 括号内预估剩余。
+//   - grok 等有显式配额：(21/21 次)；
+//   - 有成本样本：中位费率口径的美元估算 (~$6.61)；
+//   - 全池无有效费率：纯百分比，不加括号。
+func weeklyCell(w *sub2api.Window, pool *sub2api.RatePool) string {
+	if w == nil {
+		return "—"
+	}
+	base := fmt.Sprintf("<font color='%s'>%.0f%%", pctColor(w.UsedPercent), w.UsedPercent)
+	suffix := ""
+	switch {
+	case w.Quota != nil && w.Quota.Limit > 0:
+		suffix = fmt.Sprintf(" (%s)", fmtQuota(*w.Quota))
+	default:
+		if est := pool.EstimateRemaining(w); est != nil {
+			suffix = fmt.Sprintf(" (~%s)", money(*est))
+		}
+	}
+	if suffix == "" {
+		return base + "</font>"
+	}
+	return base + suffix + "</font>"
+}
+
+// fmtQuota 显式额度剩余展示（21/21 次、1M/1M tok）。
+func fmtQuota(q sub2api.Quota) string {
+	return fmt.Sprintf("%s/%s %s", fmtCompact(q.Remaining), fmtCompact(q.Limit), q.Unit)
+}
+
+// fmtCompact 大数字紧凑格式（1.2K / 3.4M）。
+func fmtCompact(v float64) string {
+	switch {
+	case v >= 1e6:
+		return fmt.Sprintf("%.1fM", v/1e6)
+	case v >= 1e3:
+		return fmt.Sprintf("%.1fK", v/1e3)
+	default:
+		return fmt.Sprintf("%.0f", v)
+	}
+}
+
+// money 美元金额紧凑格式。
+func money(v float64) string {
+	switch {
+	case v >= 1000:
+		return fmt.Sprintf("$%.1fk", v/1000)
+	case v >= 100:
+		return fmt.Sprintf("$%.0f", v)
+	case v >= 10:
+		return fmt.Sprintf("$%.1f", v)
+	default:
+		return fmt.Sprintf("$%.2f", v)
+	}
+}
 
 // pctColor 按用量返回语义颜色（lark_md font color 用）。
 func pctColor(pct float64) string {

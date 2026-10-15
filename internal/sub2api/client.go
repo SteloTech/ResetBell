@@ -1,12 +1,14 @@
 package sub2api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -79,6 +81,64 @@ func (c *Client) ProbeUsage(ctx context.Context, accountID int64) (*UsageRespons
 		return nil, err
 	}
 	return &resp, nil
+}
+
+// BatchUsage 批量拉取账号用量（一次请求覆盖全账号，被动快照 + 成本统计 + grok 显式额度）。
+// force=true 时触发上游主动刷新（较慢，慎用）。
+func (c *Client) BatchUsage(ctx context.Context, ids []int64, force bool) (map[int64]*BatchUsage, error) {
+	if len(ids) == 0 {
+		return map[int64]*BatchUsage{}, nil
+	}
+	payload, err := json.Marshal(map[string]any{"account_ids": ids, "force": force})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		c.baseURL+"/api/v1/admin/accounts/usage/batch", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	c.setHeaders(req)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("request batch usage: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read body batch usage: %w", err)
+	}
+
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized:
+		return nil, ErrUnauthorized
+	case resp.StatusCode == http.StatusForbidden:
+		return nil, fmt.Errorf("batch usage: forbidden (403)")
+	case resp.StatusCode >= 400:
+		return nil, fmt.Errorf("batch usage: http %d: %s", resp.StatusCode, truncate(string(body), 300))
+	}
+
+	if err := decodeEnvelope(body); err != nil {
+		return nil, err
+	}
+
+	var out BatchUsageResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, fmt.Errorf("decode batch usage: %w", err)
+	}
+	result := make(map[int64]*BatchUsage, len(out.Data.Usage))
+	for k, v := range out.Data.Usage {
+		id, err := strconv.ParseInt(k, 10, 64)
+		if err != nil {
+			continue
+		}
+		entry := v
+		result[id] = &entry
+	}
+	return result, nil
 }
 
 // getJSON 发起 GET 并解码 JSON。

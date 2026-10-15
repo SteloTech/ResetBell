@@ -92,6 +92,35 @@ type UsageWindowRaw struct {
 	} `json:"window_stats"`
 }
 
+// ---- /api/v1/admin/accounts/usage/batch 响应 ----
+
+// BatchUsageResponse 批量用量响应（一次请求覆盖全账号）。
+type BatchUsageResponse struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    struct {
+		Errors map[string]any  `json:"errors"`
+		Usage  map[string]BatchUsage `json:"usage"`
+	} `json:"data"`
+}
+
+// BatchUsage 单账号的批量用量（被动快照 + 成本统计 + grok 显式额度）。
+type BatchUsage struct {
+	Source             string          `json:"source"`
+	UpdatedAt          time.Time       `json:"updated_at"`
+	FiveHour           *UsageWindowRaw `json:"five_hour"`
+	SevenDay           *UsageWindowRaw `json:"seven_day"`
+	GrokRequestQuota   *GrokQuota      `json:"grok_request_quota"`
+	GrokTokenQuota     *GrokQuota      `json:"grok_token_quota"`
+	GrokFreeTokenLimit *float64        `json:"grok_free_token_limit"`
+}
+
+// GrokQuota grok 显式额度（limit/remaining 可能为 null）。
+type GrokQuota struct {
+	Limit     *float64 `json:"limit"`
+	Remaining *float64 `json:"remaining"`
+}
+
 // APIError Sub2API 业务错误。
 type APIError struct {
 	Code    int

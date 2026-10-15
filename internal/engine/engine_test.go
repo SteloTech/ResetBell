@@ -307,6 +307,58 @@ func TestDigestCard(t *testing.T) {
 	}
 }
 
+// TestDigestRemainingColumn 预估剩余列：有成本样本→美元估算，无→剩余百分比，
+// grok 显式配额→真实剩余；表格下方出平台合计行。
+func TestDigestRemainingColumn(t *testing.T) {
+	// openai 池：441 有成本（费率 1.4690232/16），439 无成本走中位兜底
+	accA := makeAccount(441, "441", "openai", win(sub2api.WindowWeekly, 16, 6*24*time.Hour, 7*24*time.Hour))
+	accA.Windows[0].Cost = 1.4690232
+	accB := makeAccount(439, "439", "openai", win(sub2api.WindowWeekly, 28, 6*24*time.Hour, 7*24*time.Hour))
+	// kimi 无成本样本 → 退化为「剩 67%」
+	accC := makeAccount(438, "Kimi", "kimi", win(sub2api.WindowWeekly, 33, 3*24*time.Hour, 7*24*time.Hour))
+	// grok 显式配额 → 21/21 次
+	accD := makeAccount(435, "Grok", "grok", win(sub2api.WindowWeekly, 3, 4*24*time.Hour, 7*24*time.Hour))
+	accD.Windows[0].Quota = &sub2api.Quota{Limit: 21, Remaining: 21, Unit: "次"}
+
+	snap := &sub2api.Snapshot{Accounts: []*sub2api.Account{accA, accB, accC, accD}, At: time.Now()}
+	card := BuildDigestCard(snap, nil)
+	j, err := card.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{
+		"28% (~$6.61)", // 439：中位费率 × 72
+		"16% (~$7.71)", // 441：1.4690232 × 84/16
+		"3% (21/21 次)", // grok：显式配额
+		"周预算预估剩余合计",
+	} {
+		if !contains(j, want) {
+			t.Errorf("卡片缺少 %q", want)
+		}
+	}
+	// kimi 无成本样本：纯百分比不带括号
+	if !contains(j, "33%") || contains(j, "33% (~") {
+		t.Error("kimi 无有效费率，不应出现金额估算")
+	}
+	// 不应再有独立列（列头 display_name 形式）
+	if contains(j, `"display_name":"预估剩余"`) {
+		t.Error("预估剩余应为括号内联，不再是独立列")
+	}
+}
+
+// TestWeeklyCellFallback 无周窗口/无费率池时的降级。
+func TestWeeklyCellFallback(t *testing.T) {
+	if got := weeklyCell(nil, nil); got != "—" {
+		t.Errorf("nil 窗口应显示 —, got %q", got)
+	}
+	w := &sub2api.Window{Kind: sub2api.WindowWeekly, UsedPercent: 95}
+	got := weeklyCell(w, nil)
+	if !contains(got, "95%") || contains(got, "~") {
+		t.Errorf("无费率池应只显示百分比, got %q", got)
+	}
+}
+
 func TestDigestCardWithChart(t *testing.T) {
 	acc := makeAccount(1, "A", "openai", win(sub2api.WindowWeekly, 60, 3*24*time.Hour, 7*24*time.Hour))
 	spec := map[string]any{

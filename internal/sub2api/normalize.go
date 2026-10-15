@@ -23,6 +23,30 @@ type Window struct {
 	ResetsAt    time.Time  `json:"resets_at"`
 	// 派生：窗口时长（用于计算时间进度）
 	Duration time.Duration `json:"duration"`
+	// 窗口实测成本（USD）与 token 数（Sub2API 本地统计，未统计时为 0）
+	Cost   float64 `json:"cost,omitempty"`
+	Tokens int64   `json:"tokens,omitempty"`
+	// 显式额度配额（grok：请求/token 限额；codex/kimi 无此数据）
+	Quota *Quota `json:"quota,omitempty"`
+}
+
+// Quota 显式额度配额（如 grok 的请求数/token 限额）。
+type Quota struct {
+	Limit     float64 `json:"limit"`
+	Remaining float64 `json:"remaining"`
+	Unit      string  `json:"unit"` // 次 | tok
+}
+
+// RemainingPercent 剩余百分比（100 - used，clamp 到 0-100）。
+func (w *Window) RemainingPercent() float64 {
+	r := 100 - w.UsedPercent
+	if r < 0 {
+		return 0
+	}
+	if r > 100 {
+		return 100
+	}
+	return r
 }
 
 // TimeProgress 窗口时间进度（0-100）。无法计算时返回 -1。
@@ -294,6 +318,58 @@ func normalizeGrok(acc *Account, extra map[string]any) {
 			}
 		}
 	}
+}
+
+// MergeBatchUsage 合并批量用量结果（被动快照）：填充/更新窗口用量、成本与显式额度。
+// 应在主动探测之前调用——探测会用更新鲜的 util/reset 覆盖本数据。
+func (a *Account) MergeBatchUsage(u *BatchUsage) {
+	if u == nil {
+		return
+	}
+	if !u.UpdatedAt.IsZero() {
+		a.SnapshotAt = u.UpdatedAt
+	}
+	a.mergeWindow(u.SevenDay, WindowWeekly, 7*24*time.Hour)
+	a.mergeWindow(u.FiveHour, Window5h, 5*time.Hour)
+
+	// grok 显式额度挂到周窗口（请求配额优先，缺失时用 token 配额）
+	if wk := a.Window(WindowWeekly); wk != nil && wk.Quota == nil {
+		if q := grokQuota(u.GrokRequestQuota, "次"); q != nil {
+			wk.Quota = q
+		} else if q := grokQuota(u.GrokTokenQuota, "tok"); q != nil {
+			wk.Quota = q
+		}
+	}
+}
+
+// mergeWindow 把原始窗口数据合并进账号（不存在则创建）。
+func (a *Account) mergeWindow(raw *UsageWindowRaw, kind WindowKind, dur time.Duration) {
+	if raw == nil {
+		return
+	}
+	// 全空快照（未使用且无统计）不覆盖已有数据
+	if raw.Utilization == 0 && raw.ResetsAt.IsZero() && raw.WindowStats.Cost == 0 && raw.WindowStats.Tokens == 0 {
+		return
+	}
+	w := a.Window(kind)
+	if w == nil {
+		w = &Window{Kind: kind, Duration: dur}
+		a.Windows = append(a.Windows, w)
+	}
+	w.UsedPercent = raw.Utilization
+	if !raw.ResetsAt.IsZero() {
+		w.ResetsAt = raw.ResetsAt
+	}
+	w.Cost = raw.WindowStats.Cost
+	w.Tokens = int64(raw.WindowStats.Tokens)
+}
+
+// grokQuota 转换 grok 显式额度（无效返回 nil）。
+func grokQuota(q *GrokQuota, unit string) *Quota {
+	if q == nil || q.Limit == nil || q.Remaining == nil || *q.Limit <= 0 {
+		return nil
+	}
+	return &Quota{Limit: *q.Limit, Remaining: *q.Remaining, Unit: unit}
 }
 
 // MergeQuotaTiers 把 CN quota 探测结果合并进账号窗口（探测值优先）。

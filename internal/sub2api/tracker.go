@@ -105,8 +105,24 @@ func (t *Tracker) cycle(ctx context.Context) *Snapshot {
 
 	now := time.Now()
 	accounts := make([]*Account, 0, len(raws))
+	ids := make([]int64, 0, len(raws))
 	for i := range raws {
 		accounts = append(accounts, NormalizeAccount(&raws[i]))
+		ids = append(ids, raws[i].ID)
+	}
+
+	// 批量用量（一次请求）：被动快照 + 成本统计（预估剩余用）+ grok 显式额度。
+	// 必须在主动探测之前合并——探测会用更新鲜的 util/reset 覆盖。
+	if usage, err := t.client.BatchUsage(ctx, ids, false); err != nil {
+		if errors.Is(err, ErrUnauthorized) {
+			t.handleTokenBad()
+		} else {
+			t.logger.Debug("批量用量拉取失败", "err", err)
+		}
+	} else {
+		for _, acc := range accounts {
+			acc.MergeBatchUsage(usage[acc.ID])
+		}
 	}
 
 	// 周期兜底探测：距上次探测超过 probeInterval 的账号
