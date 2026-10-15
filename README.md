@@ -51,12 +51,15 @@ AI 订阅与 Codex 重置监控飞书机器人。
 ## 快速开始
 
 ```bash
-cp config.example.yaml config.yaml
-# 编辑 config.yaml 填入飞书应用凭据 + Sub2API admin token
+cp config.yaml.example config.yaml
+cp .env.example .env        # 填入真实密钥(FEISHU_APP_ID/SECRET、SUB2API_ADMIN_TOKEN)
 
 go build -o tibocheck ./cmd/tibocheck
 ./tibocheck -config config.yaml
 ```
+
+密钥通过 `.env` 注入进程环境，`config.yaml` 里的 `${VAR}` 占位符加载时展开；
+进程环境变量优先于 `.env`。真实密钥不落盘、不进 git。
 
 ### 调试（不实际发送）
 
@@ -64,6 +67,32 @@ go build -o tibocheck ./cmd/tibocheck
 feishu:
   dry_run: true   # 卡片 JSON 只打印到日志
 ```
+
+## 部署（Docker / 华为云 ECS）
+
+镜像由 GitHub Actions 构建推送：`ghcr.io/lynnguo666/tibocheck:latest`
+（push main 或打 `v*` tag 自动触发，见 `.github/workflows/docker.yml`）。
+
+服务器上（与 TAICheck 同构，目录 `/opt/tibocheck/`）：
+
+```bash
+# 1. 放置三个文件：compose.yaml、config.yaml、.env(密钥)
+# 2. 拉镜像并启动
+cd /opt/tibocheck && docker compose pull && docker compose up -d
+
+# 查看日志 / 重启
+docker compose logs -f
+docker compose restart
+```
+
+要点：
+- **密钥走 `.env`**（env_file 注入容器），`config.yaml` 只读挂载，改配置不用重建镜像
+- **SQLite 落 `./data` 卷**，容器重建不丢；首次部署把本地 `data/tibocheck.db`
+  （含飞书绑定关系）拷过去，并 `chown -R 65532:65532 data/`（容器以 nonroot 运行）
+- **时区**：挂载 `/etc/localtime` + `/usr/share/zoneinfo` 并设 `TZ=Asia/Shanghai`，
+  否则卡片时间显示 UTC
+- 飞书用**长连接**收消息/卡片回调，不需要公网入口端口
+- 私密镜像需先在服务器 `docker login ghcr.io`；公开镜像直接 pull
 
 ## 飞书应用配置
 
@@ -81,25 +110,47 @@ feishu:
 | `feishu.chat_id` | — | 监控群 |
 | `feishu.dry_run` | `false` | 只打印卡片不发送 |
 | `resets.poll_interval` | `30s` | codex-resets 轮询间隔 |
-| `sub2api.admin_token` | — | admin JWT（24h，过期自动告警） |
+| `sub2api.admin_token` | — | admin API key（`admin-` 前缀，`x-api-key` 头；旧 JWT 兼容） |
 | `sub2api.poll_interval` | `2m` | 账号快照轮询间隔 |
 | `sub2api.probe.interval` | `20m` | 周期兜底探测间隔 |
 | `sub2api.probe.stale_after` | `30m` | 快照陈旧阈值 |
 | `sub2api.probe.min_gap` | `5m` | 单账号探测最小间隔 |
 | `engine.daily_digest_at` | `09:00` | 每日摘要时间（北京时间） |
-| `engine.weekly_warn` | `80` | 周预算告警阈值 % |
-| `engine.weekly_urgent` | `95` | 周预算告急阈值 % |
-| `engine.low_use_gap` | `30` | "该用了"落后阈值（pt） |
-| `engine.burn_fast_gap` | `20` | "烧太快"超前阈值（pt） |
-| `store.path` | `tibocheck.db` | SQLite 路径 |
+| `engine.digest_enabled` | `true` | 每日摘要开关 |
+| `engine.rules.*` | `true` | 各提醒规则开关 |
+| `engine.windows.*` | `true` | 比例提醒的窗口粒度开关 |
+| `resets.events.*` | `true` | resets 事件级推送开关 |
+| `store.path` | `data/tibocheck.db` | SQLite 路径 |
 | `log.level` | `info` | debug/info/warn/error |
 
-## 已知限制（M4 待办）
+## 交互指令
 
-- [ ] Sub2API token 仍需手动更换（M4 接账号密码自动登录）
-- [ ] 飞书指令交互（/status /resets /mute，需 WebSocket 长连接）
+发「菜单」唤起控制台卡片，按钮切换视图：
+
+| 入口 | 说明 |
+|---|---|
+| 📋 订阅总览 | 全账号表格（平台/状态/5h/周预算+预估剩余/下次重置）+ 趋势图 |
+| 🛰️ Codex 重置 | 核心指标 + 距下次预计倒计时 + 重置日历/推文入口 |
+| ⚙️ 推送设置 | 当前各类通知开关状态一览 |
+
+文本指令：`菜单` / `订阅` / `重置` / `设置`（同义英文亦可）。
+
+## 推送开关
+
+`config.yaml` 中三级开关，删掉某行或设 `false` 即关闭，缺省全开：
+
+- `engine.rules`：七个提醒规则独立开关（good_time / burn_fast / weekly_warn /
+  weekly_urgent / window_burn / credits_expire / anomaly）
+- `engine.windows`：`5h` / `weekly` / `monthly` 窗口粒度——比例类提醒只对开启的
+  窗口生效（如只留 `weekly`，5h 窗口不再推"该用了/烧太快/用量告警"）
+- `engine.digest_enabled`：每日摘要
+- `resets.events`：`reset_executed` / `scheduled` / `watch` 事件级开关
+
+## 已知限制（后续待办）
+
+- [ ] Sub2API token 仍需手动更换（24h JWT 或长效 API key）
+- [ ] claude/gemini 等平台的窗口归一化（字段确认后扩展）
 - [ ] 燃烧速率趋势预警（数据已在采集，规则待启用）
-- [ ] 用量趋势图
 
 ## 数据署名
 
