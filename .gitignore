@@ -1,6 +1,9 @@
 config.yaml
 config.dryrun.yaml
 /tibocheck
-dist/
+/digesttest
 *.db
+*.db-shm
+*.db-wal
 *.sqlite
+dist/
