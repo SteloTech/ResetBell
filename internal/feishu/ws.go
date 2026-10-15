@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"os"
 	"strings"
 
 	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
@@ -30,8 +29,6 @@ func NewBindListener(appID, appSecret string, logger *slog.Logger) *BindListener
 // onMessage：收到消息事件（chatID, chatType, text）。
 // onCardAction：收到卡片按钮回调（action value, messageID）；返回 (toast, newCard)：
 // newCard 非空则原地更新被点击的卡片。
-// withCardAction：是否注册卡片回调处理（后台未配置卡片回调时传 false，
-// 避免影响事件流；通过 FEISHU_CARD_ACTION=1 环境变量开启）。
 func (l *BindListener) Start(
 	ctx context.Context,
 	onMessage func(chatID, chatType, text string) error,
@@ -47,9 +44,8 @@ func (l *BindListener) Start(
 			text := extractText(msg.Content, deref(msg.MessageType))
 			l.logger.Debug("收到飞书消息", "chat_id", chatID, "chat_type", chatType, "text", text)
 			return onMessage(chatID, chatType, text)
-		})
-	if os.Getenv("FEISHU_CARD_ACTION") == "1" {
-		handler = handler.OnP2CardActionTrigger(func(_ context.Context, event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
+		}).
+		OnP2CardActionTrigger(func(_ context.Context, event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
 			if event.Event == nil || event.Event.Action == nil {
 				return nil, nil
 			}
@@ -80,7 +76,6 @@ func (l *BindListener) Start(
 			}
 			return resp, nil
 		})
-	}
 
 	cli := larkws.NewClient(l.appID, l.appSecret,
 		larkws.WithEventHandler(handler),

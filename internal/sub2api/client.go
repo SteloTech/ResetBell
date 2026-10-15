@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -118,7 +119,12 @@ func (c *Client) getJSON(ctx context.Context, path string, out any) error {
 }
 
 func (c *Client) setHeaders(req *http.Request) {
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	// 新版 admin API key（admin- 前缀）走 x-api-key 头；旧版 JWT 仍走 Bearer。
+	if strings.HasPrefix(c.token, "admin-") {
+		req.Header.Set("x-api-key", c.token)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
 	req.Header.Set("X-Admin-UI-Request", "1")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "TiboCheck/0.2 (subscription monitor)")
