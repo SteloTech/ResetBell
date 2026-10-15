@@ -79,7 +79,7 @@ func TestResetsViewFullData(t *testing.T) {
 			"latest_reset": map[string]any{
 				"reset_type":   "regular",
 				"announced_at": now.Add(-5 * time.Hour).Format(time.RFC3339),
-				"source":       map[string]any{"author": "thsottiaux"},
+				"source":       map[string]any{"author": "thsottiaux", "url": "https://x.com/thsottiaux/status/2110618732666257557"},
 			},
 			"stats": map[string]any{
 				"total":              62,
@@ -111,19 +111,29 @@ func TestResetsViewFullData(t *testing.T) {
 
 	// 关键内容断言
 	for _, want := range []string{
-		"最近重置", "距上次", "平均间隔", "下次预计",
-		"5 小时 40 分钟", "6 天 9 小时", "62 次样本",
-		"本周期进度", "linearProgress",
+		"最近重置", "距上次", "平均间隔", "62 次样本",
+		"5 小时 40 分钟", "6 天 9 小时",
+		"距下次预计重置", "本周期已过",
 		"活跃观察", "78%", "2 小时 30 分钟",
 		"待执行预告", "1 天 7 小时",
+		"column_set", "刷新", "返回菜单",
+		"https://codex-resets.com", "https://x.com/thsottiaux/status/2110618732666257557",
+		`"text_align":"center"`, "heading-1",
 	} {
 		if !strings.Contains(jsonStr, want) {
 			t.Errorf("卡片缺少 %q", want)
 		}
 	}
-	// 不应再出现小数天
+	// 不应再出现小数天，也不应再有进度条
 	if strings.Contains(jsonStr, "0.2 天") || strings.Contains(jsonStr, "6.4 天") {
 		t.Error("仍存在小数天格式")
+	}
+	if strings.Contains(jsonStr, "linearProgress") {
+		t.Error("进度条已移除，不应再出现")
+	}
+	// 作者名不应出现
+	if strings.Contains(jsonStr, "@thsottiaux") {
+		t.Error("作者名应移除")
 	}
 	// 按钮齐全
 	if !strings.Contains(jsonStr, "刷新") || !strings.Contains(jsonStr, "返回菜单") {

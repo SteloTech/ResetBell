@@ -143,8 +143,10 @@ func (b *Bot) ResetsView() *feishu.Card {
 
 	if status == nil {
 		card.Markdown("⏳ 暂无数据：resets 轮询还未完成首次拉取，稍后点「刷新」重试。")
-		card.Button("🔄 刷新", "primary", "refresh_resets", nil)
-		card.Button("↩️ 返回菜单", "default", "menu", nil)
+		card.ButtonRow([]feishu.ButtonSpec{
+			{Text: "🔄 刷新", Type: "primary", Action: "refresh_resets"},
+			{Text: "↩️ 返回菜单", Type: "default", Action: "menu"},
+		})
 		return card
 	}
 
@@ -167,10 +169,9 @@ func (b *Bot) ResetsView() *feishu.Card {
 	if d.LatestReset != nil {
 		rows = append(rows, map[string]any{
 			"item": "最近重置",
-			"value": fmt.Sprintf("%s **%s**\n<font color='grey'>%s</font>",
+			"value": fmt.Sprintf("%s **%s**",
 				resetTypeLabel(d.LatestReset.ResetType),
-				fmtTimeCST(d.LatestReset.AnnouncedAt),
-				"@" + d.LatestReset.Source.Author),
+				fmtTimeCST(d.LatestReset.AnnouncedAt)),
 		})
 	} else if lastResetAt != nil {
 		rows = append(rows, map[string]any{"item": "最近重置", "value": fmtTimeCST(*lastResetAt)})
@@ -195,47 +196,44 @@ func (b *Bot) ResetsView() *feishu.Card {
 		if d.Stats.Total > 0 {
 			cell += fmt.Sprintf(" <font color='grey'>· %d 次样本</font>", d.Stats.Total)
 		}
-		if lastResetAt != nil {
-			next := lastResetAt.Add(avg)
-			if remain := next.Sub(now); remain > 0 {
-				cell += fmt.Sprintf("\n下次预计 **%s**（还剩 %s）",
-					fmtTimeCST(next), fmtRelDuration(remain))
-			} else {
-				cell += fmt.Sprintf("\n<font color='red'>已超期 %s，随时可能重置</font>",
-					fmtRelDuration(-remain))
-			}
-		}
 		rows = append(rows, map[string]any{"item": "平均间隔", "value": cell})
 	}
 	if len(rows) > 0 {
 		card.Table(columns, rows, 10)
 	}
 
-	// ---- 本周期进度：距上次 / 平均间隔 ----
+	// ---- 倒计时：距下次预计重置 ----
 	if avg > 0 && lastResetAt != nil {
-		ratio := float64(now.Sub(*lastResetAt)) / float64(avg)
-		if ratio < 0 {
-			ratio = 0
+		next := lastResetAt.Add(avg)
+		remain := next.Sub(now)
+		card.HR()
+		card.MarkdownAligned(
+			fmt.Sprintf("<font color='grey'>⏳ 距下次预计重置 · 预计 %s</font>", fmtTimeCST(next)),
+			"center", "footnote")
+		switch {
+		case remain <= 0:
+			card.MarkdownAligned(
+				fmt.Sprintf("<font color='red'>**已超期 %s**</font>", fmtRelDuration(-remain)),
+				"center", "heading-1")
+			card.MarkdownAligned("<font color='grey'>随时可能重置，留意额度恢复</font>", "center", "footnote")
+		default:
+			color := ""
+			if remain < 24*time.Hour {
+				color = "orange"
+			}
+			open, close := "", ""
+			if color != "" {
+				open, close = fmt.Sprintf("<font color='%s'>", color), "</font>"
+			}
+			card.MarkdownAligned(
+				fmt.Sprintf("%s**%s**%s", open, fmtRelDuration(remain), close),
+				"center", "heading-1")
+			if ratio := float64(now.Sub(*lastResetAt)) / float64(avg); ratio >= 0 {
+				card.MarkdownAligned(
+					fmt.Sprintf("<font color='grey'>本周期已过 %.0f%%</font>", ratio*100),
+					"center", "footnote")
+			}
 		}
-		if ratio > 1 {
-			ratio = 1
-		}
-		card.Chart(map[string]any{
-			"type":  "linearProgress",
-			"title": map[string]any{"text": "本周期进度（距上次 ÷ 平均间隔）"},
-			"data": map[string]any{"values": []map[string]any{{
-				"type":  "重置周期",
-				"value": ratio,
-				"text":  fmt.Sprintf("%.0f%%", ratio*100),
-			}}},
-			"direction": "horizontal",
-			"xField":    "value",
-			"yField":    "type",
-			"seriesField": "type",
-			"axes": []map[string]any{
-				{"orient": "left", "domainLine": map[string]any{"visible": false}},
-			},
-		}, "16:9")
 	}
 
 	// ---- 活跃观察 ----
@@ -271,8 +269,20 @@ func (b *Bot) ResetsView() *feishu.Card {
 		card.Markdown(md)
 	}
 
-	card.Button("🔄 刷新", "primary", "refresh_resets", nil)
-	card.Button("↩️ 返回菜单", "default", "menu", nil)
+	// ---- 底部按钮：链接行 + 操作行（各并排一行） ----
+	linkRow := []feishu.ButtonSpec{
+		{Text: "📅 重置日历", Type: "default", URL: "https://codex-resets.com"},
+	}
+	if d.LatestReset != nil && d.LatestReset.Source.URL != "" {
+		linkRow = append(linkRow, feishu.ButtonSpec{
+			Text: "🐦 推文原址", Type: "default", URL: d.LatestReset.Source.URL,
+		})
+	}
+	card.ButtonRow(linkRow)
+	card.ButtonRow([]feishu.ButtonSpec{
+		{Text: "🔄 刷新", Type: "primary", Action: "refresh_resets"},
+		{Text: "↩️ 返回菜单", Type: "default", Action: "menu"},
+	})
 	card.Note("Data from codex-resets.com · Watch 为 AI 预测，非官方承诺")
 	return card
 }

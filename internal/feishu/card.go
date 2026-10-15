@@ -65,6 +65,7 @@ type CardElement struct {
 	// markdown
 	Content  string `json:"content,omitempty"`
 	TextSize string `json:"text_size,omitempty"` // heading-0..2 | normal | footnote
+	TextAlign string `json:"text_align,omitempty"` // left|center|right
 
 	// button
 	Text *CardText `json:"text,omitempty"`
@@ -72,7 +73,7 @@ type CardElement struct {
 	// table
 	PageSize         int               `json:"page_size,omitempty"`
 	RowHeight        string            `json:"row_height,omitempty"`
-	Columns          []TableColumn     `json:"columns,omitempty"`
+	Columns          any               `json:"columns,omitempty"` // []TableColumn（table）| []CardColumn（column_set）
 	Rows             []map[string]any  `json:"rows,omitempty"`
 	TableHeaderStyle *TableHeaderStyle `json:"header_style,omitempty"`
 
@@ -163,6 +164,18 @@ func (c *Card) Markdown(text string) *Card {
 	return c
 }
 
+// MarkdownAligned 追加一个带对齐和字号的 markdown 元素。
+// align: left|center|right；size: heading-0..2|normal|footnote（空则默认）。
+func (c *Card) MarkdownAligned(text, align, size string) *Card {
+	c.Body.Elements = append(c.Body.Elements, CardElement{
+		Tag:       "markdown",
+		Content:   text,
+		TextAlign: align,
+		TextSize:  size,
+	})
+	return c
+}
+
 // HR 追加分隔线。
 func (c *Card) HR() *Card {
 	c.Body.Elements = append(c.Body.Elements, CardElement{Tag: "hr"})
@@ -239,6 +252,44 @@ func (c *Card) ButtonURL(text, buttonType, url string) *Card {
 		ButtonSize: "medium",
 		Text:       &CardText{Tag: "plain_text", Content: text},
 		Behaviors:  []ButtonBehavior{{Type: "open_url", DefaultURL: url}},
+	})
+	return c
+}
+
+// ButtonSpec 按钮规格（ButtonRow 用）。
+type ButtonSpec struct {
+	Text   string // 按钮文字
+	Type   string // 按钮样式
+	Action string // 回调动作（callback 按钮）；URL 为空时生效
+	URL    string // 跳转链接（open_url 按钮）；非空时优先
+}
+
+// ButtonRow 追加一行并排按钮（column_set 实现，各列等宽）。
+func (c *Card) ButtonRow(specs []ButtonSpec) *Card {
+	cols := make([]CardColumn, 0, len(specs))
+	for _, s := range specs {
+		el := CardElement{
+			Tag:         "button",
+			ButtonType:  s.Type,
+			ButtonSize:  "medium",
+			ButtonWidth: "fill",
+			Text:        &CardText{Tag: "plain_text", Content: s.Text},
+		}
+		if s.URL != "" {
+			el.Behaviors = []ButtonBehavior{{Type: "open_url", DefaultURL: s.URL}}
+		} else {
+			el.Behaviors = []ButtonBehavior{{Type: "callback", Value: map[string]any{"action": s.Action}}}
+		}
+		cols = append(cols, CardColumn{
+			Tag:      "column",
+			Width:    "auto",
+			Weight:   1,
+			Elements: []CardElement{el},
+		})
+	}
+	c.Body.Elements = append(c.Body.Elements, CardElement{
+		Tag:     "column_set",
+		Columns: cols,
 	})
 	return c
 }
