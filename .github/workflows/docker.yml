@@ -12,7 +12,7 @@ on:
       - ".dockerignore"
       - "config.yaml.example"
       - ".github/workflows/docker.yml"
-  tags: ["v*"]
+    tags: ["v*"]
   # 手动触发。
   workflow_dispatch:
 
