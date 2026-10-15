@@ -258,7 +258,18 @@ func main() {
 	// M1: resets 轮询
 	if cfg.Resets.Enabled {
 		resetsClient := resets.NewClient(cfg.Resets.BaseURL)
-		poller := resets.NewPoller(resetsClient, feishuClient, cfg.Resets.PollInterval, cfg.Resets.FirstRunNotify, logger)
+		// 首启卡片去重：每天最多一张（避免反复重启时重复推送）
+		firstRunNotify := cfg.Resets.FirstRunNotify
+		if firstRunNotify {
+			today := time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")
+			if last, ok, _ := st.GetKV("resets_startup_notify"); ok && last == today {
+				firstRunNotify = false
+				slog.Debug("resets 首启卡片今日已发过，跳过")
+			} else {
+				_ = st.SetKV("resets_startup_notify", today)
+			}
+		}
+		poller := resets.NewPoller(resetsClient, feishuClient, cfg.Resets.PollInterval, firstRunNotify, logger)
 		poller.OnStatus(botInstance.SaveResetsStatus)
 		go func() {
 			if err := poller.Run(ctx); err != nil {
