@@ -409,7 +409,7 @@ func fmtTime(t *time.Time) string {
 }
 
 func accountLine(acc *sub2api.Account) string {
-	return fmt.Sprintf("**%s**（%s）", acc.Name, acc.Platform)
+	return fmt.Sprintf("**%s**（%s）", acc.Name, feishu.DisplayPlatform(acc.Platform))
 }
 
 func (e *Engine) cardGoodTime(acc *sub2api.Account, w *sub2api.Window, timePct float64, now time.Time) *feishu.Card {

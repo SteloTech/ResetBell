@@ -3,7 +3,7 @@ module tibocheck
 go 1.27
 
 require (
-	github.com/larksuite/oapi-sdk-go/v3 v3.12.1
+	github.com/larksuite/oapi-sdk-go/v3 v3.12.2
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.60.1
 )

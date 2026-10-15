@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"tibocheck/internal/bot"
 	"tibocheck/internal/config"
 	"tibocheck/internal/engine"
 	"tibocheck/internal/feishu"
@@ -92,33 +93,53 @@ func main() {
 			chatIDSource = "store"
 		}
 	}
+	// 交互机器人（指令 + 菜单）在 tracker 创建后初始化（见下方 botInstance）
 	if chatID != "" {
 		feishuClient.SetChatID(chatID)
 		slog.Info("监控群已就绪", "chat_id", chatID, "source", chatIDSource)
-	} else if !cfg.Feishu.DryRun {
-		// 绑定模式：长连接监听群消息，收到首条消息即绑定
-		slog.Info("未配置 chat_id，进入绑定模式")
-		slog.Info("➡️  请在飞书监控群里向机器人发送任意消息（如 bind）完成绑定")
+	}
+
+	// 交互机器人（指令 + 菜单）——在 tracker 创建后初始化
+	var botInstance *bot.Bot
+
+	// 长连接监听（消息指令 + 卡片按钮回调）。
+	// 未绑定时首条消息触发绑定；已绑定时处理菜单指令。
+	if !cfg.Feishu.DryRun {
 		listener := feishu.NewBindListener(cfg.Feishu.AppID, cfg.Feishu.AppSecret, logger)
 		go func() {
-			err := listener.Start(ctx, func(chatID, chatType, text string) error {
-				if feishuClient.BindChatIDOnce(chatID) {
-					if err := st.SetKV("bound_chat_id", chatID); err != nil {
-						slog.Warn("保存绑定失败", "err", err)
+			err := listener.Start(ctx,
+				func(chatID, chatType, text string) error {
+					if feishuClient.ChatID() == "" {
+						// 绑定流程
+						if feishuClient.BindChatIDOnce(chatID) {
+							if err := st.SetKV("bound_chat_id", chatID); err != nil {
+								slog.Warn("保存绑定失败", "err", err)
+							}
+							slog.Info("🎉 监控会话绑定成功", "chat_id", chatID, "chat_type", chatType)
+							// 绑定成功直接发菜单卡片
+							if botInstance != nil {
+								if err := feishuClient.SendCard(context.Background(), botInstance.MenuCard()); err != nil {
+									slog.Warn("发送菜单卡片失败", "err", err)
+								}
+							}
+						}
+						return nil
 					}
-					slog.Info("🎉 监控群绑定成功", "chat_id", chatID, "chat_type", chatType)
-					// 发送确认卡片
-					card := feishu.NewCard("✅ TiboCheck 绑定成功", "green")
-					card.Markdown("本群已绑定为监控推送目标。\n\n后续重置通知、订阅提醒、每日摘要都会发到这里。")
-					card.Note("TiboCheck · " + version)
-					if err := feishuClient.SendCard(context.Background(), card); err != nil {
-						slog.Warn("发送绑定确认卡片失败", "err", err)
+					// 指令处理
+					if botInstance != nil {
+						return botInstance.HandleMessage(context.Background(), chatID, chatType, text)
 					}
-				}
-				return nil
-			})
+					return nil
+				},
+				func(value map[string]any, messageID string) (string, *feishu.Card) {
+					if botInstance == nil {
+						return "", nil
+					}
+					return botInstance.HandleCardAction(value, messageID)
+				},
+			)
 			if err != nil {
-				slog.Error("飞书长连接异常退出（请检查应用是否开启长连接模式并订阅 im.message.receive_v1 事件）", "err", err)
+				slog.Error("飞书长连接异常退出（请检查应用是否开启长连接模式并订阅 im.message.receive_v1 事件与卡片回调）", "err", err)
 			}
 		}()
 	}
@@ -160,6 +181,9 @@ func main() {
 		}
 		tracker = sub2api.NewTracker(s2aClient, trackerCfg, logger)
 	}
+
+	// 交互机器人就绪（tracker/engine 均已创建）
+	botInstance = bot.New(feishuClient, tracker, st, logger, version)
 
 	if cfg.Engine.Enabled && tracker != nil {
 		rules := engine.DefaultRules()
@@ -235,6 +259,7 @@ func main() {
 	if cfg.Resets.Enabled {
 		resetsClient := resets.NewClient(cfg.Resets.BaseURL)
 		poller := resets.NewPoller(resetsClient, feishuClient, cfg.Resets.PollInterval, cfg.Resets.FirstRunNotify, logger)
+		poller.OnStatus(botInstance.SaveResetsStatus)
 		go func() {
 			if err := poller.Run(ctx); err != nil {
 				errCh <- fmt.Errorf("resets poller: %w", err)

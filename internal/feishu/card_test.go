@@ -44,6 +44,27 @@ func TestTableSerialization(t *testing.T) {
 	}
 }
 
+func TestPlatformDisplay(t *testing.T) {
+	cases := []struct {
+		in, want, color string
+	}{
+		{"openai", "OpenAI", "green"},
+		{"kimi", "Kimi", "turquoise"},
+		{"grok", "Grok", "grey"},
+		{"minimax", "MiniMax", "carmine"},
+		{"anthropic", "Anthropic", "orange"},
+		{"unknown-x", "unknown-x", "neutral"},
+	}
+	for _, c := range cases {
+		if got := DisplayPlatform(c.in); got != c.want {
+			t.Errorf("DisplayPlatform(%q) = %q, want %q", c.in, got, c.want)
+		}
+		if got := TagColorOfPlatform(c.in); got != c.color {
+			t.Errorf("TagColorOfPlatform(%q) = %q, want %q", c.in, got, c.color)
+		}
+	}
+}
+
 func TestChartSerialization(t *testing.T) {
 	spec := map[string]any{
 		"type":   "line",

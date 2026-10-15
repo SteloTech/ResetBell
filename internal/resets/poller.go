@@ -22,6 +22,7 @@ type Poller struct {
 	interval       time.Duration
 	firstRunNotify bool
 	logger         *slog.Logger
+	onStatus       func(status *Status) // 每次成功拉取后回调（持久化用）
 
 	// 上次观察到的状态（用于 diff）
 	lastLatestResetID    string
@@ -42,6 +43,11 @@ func NewPoller(client *Client, notifier Notifier, interval time.Duration, firstR
 		firstRunNotify: firstRunNotify,
 		logger:         logger,
 	}
+}
+
+// OnStatus 注册状态回调（每次成功拉取后触发，用于持久化最新状态）。
+func (p *Poller) OnStatus(fn func(status *Status)) {
+	p.onStatus = fn
 }
 
 // Run 阻塞轮询直到 ctx 取消。
@@ -101,6 +107,9 @@ func (p *Poller) poll(ctx context.Context) error {
 
 // handle 处理一个状态：首次建立基线，之后做 diff 并推送。
 func (p *Poller) handle(ctx context.Context, status *Status) {
+	if p.onStatus != nil {
+		p.onStatus(status)
+	}
 	if !p.hasBaseline {
 		p.hasBaseline = true
 		p.recordBaseline(status)

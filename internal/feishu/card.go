@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Card2.0 飞书卡片 JSON 2.0 的极简构建器。
@@ -65,6 +66,9 @@ type CardElement struct {
 	Content  string `json:"content,omitempty"`
 	TextSize string `json:"text_size,omitempty"` // heading-0..2 | normal | footnote
 
+	// button
+	Text *CardText `json:"text,omitempty"`
+
 	// table
 	PageSize         int               `json:"page_size,omitempty"`
 	RowHeight        string            `json:"row_height,omitempty"`
@@ -76,6 +80,20 @@ type CardElement struct {
 	AspectRatio string         `json:"aspect_ratio,omitempty"`
 	ColorTheme  string         `json:"color_theme,omitempty"`
 	ChartSpec   map[string]any `json:"chart_spec,omitempty"`
+
+	// button
+	ButtonType string          `json:"type,omitempty"`    // default|primary|danger|text|primary_text|danger_text|primary_filled|danger_filled|laser
+	ButtonSize string          `json:"size,omitempty"`    // tiny|small|medium|large
+	ButtonWidth string         `json:"width,omitempty"`   // default|fill
+	Icon       *CardHeaderIcon `json:"icon,omitempty"`
+	Behaviors  []ButtonBehavior `json:"behaviors,omitempty"`
+}
+
+// ButtonBehavior 按钮交互行为。
+type ButtonBehavior struct {
+	Type  string         `json:"type"` // callback | open_url
+	Value map[string]any `json:"value,omitempty"`
+	DefaultURL string    `json:"default_url,omitempty"`
 }
 
 // TableColumn 表格列定义。
@@ -196,6 +214,35 @@ func (c *Card) Chart(spec map[string]any, aspectRatio string) *Card {
 	return c
 }
 
+// Button 追加一个回调按钮。
+// action 为回调 value 中的动作标识，extra 附加数据。
+func (c *Card) Button(text, buttonType string, action string, extra map[string]any) *Card {
+	value := map[string]any{"action": action}
+	for k, v := range extra {
+		value[k] = v
+	}
+	c.Body.Elements = append(c.Body.Elements, CardElement{
+		Tag:        "button",
+		ButtonType: buttonType,
+		ButtonSize: "medium",
+		Text:       &CardText{Tag: "plain_text", Content: text},
+		Behaviors:  []ButtonBehavior{{Type: "callback", Value: value}},
+	})
+	return c
+}
+
+// ButtonURL 追加一个跳转链接按钮。
+func (c *Card) ButtonURL(text, buttonType, url string) *Card {
+	c.Body.Elements = append(c.Body.Elements, CardElement{
+		Tag:        "button",
+		ButtonType: buttonType,
+		ButtonSize: "medium",
+		Text:       &CardText{Tag: "plain_text", Content: text},
+		Behaviors:  []ButtonBehavior{{Type: "open_url", DefaultURL: url}},
+	})
+	return c
+}
+
 // OptionTag options 类型的单元格值（表格内彩色标签）。
 func OptionTag(text, color string) []map[string]string {
 	return []map[string]string{{"text": text, "color": color}}
@@ -212,6 +259,83 @@ func ProgressBar(pct float64) string {
 		filled = 0
 	}
 	return strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
+}
+
+// FmtRelDuration 人类可读时长：按 天/小时/分钟 粒度折算（不用小数天）。
+func FmtRelDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	total := int(d.Minutes())
+	days := total / (60 * 24)
+	hours := (total / 60) % 24
+	mins := total % 60
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%d 天 %d 小时", days, hours)
+	case hours > 0:
+		return fmt.Sprintf("%d 小时 %d 分钟", hours, mins)
+	case mins > 0:
+		return fmt.Sprintf("%d 分钟", mins)
+	default:
+		return "不到 1 分钟"
+	}
+}
+
+// PlatformDisplay 平台显示名（保持品牌大小写美观）。
+var PlatformDisplay = map[string]string{
+	"openai":   "OpenAI",
+	"anthropic": "Anthropic",
+	"claude":   "Anthropic",
+	"google":   "Google",
+	"gemini":   "Gemini",
+	"kimi":     "Kimi",
+	"moonshot": "Moonshot",
+	"zhipu":    "Zhipu",
+	"glm":      "GLM",
+	"qwen":     "Qwen",
+	"deepseek": "DeepSeek",
+	"minimax":  "MiniMax",
+	"doubao":   "Doubao",
+	"grok":     "Grok",
+	"xai":      "xAI",
+	"mistral":  "Mistral",
+}
+
+// PlatformTagColor 平台对应的标签颜色。
+var PlatformTagColor = map[string]string{
+	"openai":   "green",
+	"anthropic": "orange",
+	"claude":   "orange",
+	"google":   "blue",
+	"gemini":   "blue",
+	"kimi":     "turquoise",
+	"moonshot": "turquoise",
+	"zhipu":    "violet",
+	"glm":      "violet",
+	"qwen":     "purple",
+	"deepseek": "indigo",
+	"minimax":  "carmine",
+	"doubao":   "blue",
+	"grok":     "grey",
+	"xai":      "grey",
+	"mistral":  "wathet",
+}
+
+// DisplayPlatform 返回平台美观显示名（未知平台原样返回）。
+func DisplayPlatform(platform string) string {
+	if d, ok := PlatformDisplay[platform]; ok {
+		return d
+	}
+	return platform
+}
+
+// TagColorOfPlatform 返回平台标签颜色（未知平台用 neutral）。
+func TagColorOfPlatform(platform string) string {
+	if c, ok := PlatformTagColor[platform]; ok {
+		return c
+	}
+	return "neutral"
 }
 
 // TextTag 追加标题后缀标签（最多 3 个）。
