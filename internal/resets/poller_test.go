@@ -1,0 +1,195 @@
+package resets
+
+import (
+	"context"
+	"log/slog"
+	"testing"
+	"time"
+
+	"tibocheck/internal/feishu"
+)
+
+// mockNotifier 收集发送的卡片。
+type mockNotifier struct {
+	cards []*feishu.Card
+}
+
+func (m *mockNotifier) SendCard(_ context.Context, card *feishu.Card) error {
+	m.cards = append(m.cards, card)
+	return nil
+}
+
+func testLogger() *slog.Logger {
+	return slog.New(slog.DiscardHandler)
+}
+
+func intPtr(v int) *int { return &v }
+
+func baseStatus() *Status {
+	s := &Status{}
+	s.Data.LatestReset = &Reset{ID: "reset-1", ResetType: "regular"}
+	s.Data.Stats.Total = 10
+	return s
+}
+
+func withWatch(s *Status, level string, chance int) *Status {
+	s.Data.ActiveWatch = &Watch{
+		Level:              level,
+		ResetChancePercent: intPtr(chance),
+		ForecastWindow:     "next 48h",
+		Text:               "watch text",
+	}
+	return s
+}
+
+func withScheduled(s *Status, id string) *Status {
+	s.Data.ScheduledReset = &Scheduled{ID: id, ResetType: "regular", Text: "sched text"}
+	return s
+}
+
+// runPolls 依次喂入多个状态，返回收集到的卡片。
+func runPolls(t *testing.T, firstNotify bool, statuses ...*Status) *mockNotifier {
+	t.Helper()
+	p := NewPoller(nil, &mockNotifier{}, time.Second, firstNotify, testLogger())
+	mn := p.notifier.(*mockNotifier)
+	for _, s := range statuses {
+		p.handle(context.Background(), s)
+	}
+	return mn
+}
+
+func TestFirstRunSendsInitialCard(t *testing.T) {
+	mn := runPolls(t, true, baseStatus())
+	if len(mn.cards) != 1 {
+		t.Fatalf("first run should send exactly 1 card, got %d", len(mn.cards))
+	}
+	if mn.cards[0].Header == nil || mn.cards[0].Header.Title.Content != "🛰️ Codex Resets 监控已启动" {
+		t.Fatalf("unexpected initial card title: %+v", mn.cards[0].Header)
+	}
+}
+
+func TestFirstRunNoNotify(t *testing.T) {
+	mn := runPolls(t, false, baseStatus())
+	if len(mn.cards) != 0 {
+		t.Fatalf("first_notify=false should send 0 cards, got %d", len(mn.cards))
+	}
+}
+
+func TestNoChangeNoCard(t *testing.T) {
+	mn := runPolls(t, false, baseStatus(), baseStatus(), baseStatus())
+	if len(mn.cards) != 0 {
+		t.Fatalf("unchanged status should not send cards, got %d", len(mn.cards))
+	}
+}
+
+func TestNewResetExecuted(t *testing.T) {
+	s1 := baseStatus()
+	s2 := baseStatus()
+	s2.Data.LatestReset = &Reset{ID: "reset-2", ResetType: "banked"}
+
+	mn := runPolls(t, false, s1, s2)
+	if len(mn.cards) != 1 {
+		t.Fatalf("new reset should send 1 card, got %d", len(mn.cards))
+	}
+	if mn.cards[0].Header.Title.Content != "✅ Codex 额度已重置" {
+		t.Fatalf("unexpected title: %s", mn.cards[0].Header.Title.Content)
+	}
+}
+
+func TestNewScheduled(t *testing.T) {
+	s1 := baseStatus()
+	s2 := withScheduled(baseStatus(), "sched-1")
+
+	mn := runPolls(t, false, s1, s2)
+	if len(mn.cards) != 1 {
+		t.Fatalf("new scheduled should send 1 card, got %d", len(mn.cards))
+	}
+	if mn.cards[0].Header.Title.Content != "📢 Codex 重置预告" {
+		t.Fatalf("unexpected title: %s", mn.cards[0].Header.Title.Content)
+	}
+}
+
+func TestScheduledCleared(t *testing.T) {
+	s1 := withScheduled(baseStatus(), "sched-1")
+	s2 := baseStatus()
+
+	mn := runPolls(t, false, s1, s2)
+	if len(mn.cards) != 1 {
+		t.Fatalf("cleared scheduled should send 1 card, got %d", len(mn.cards))
+	}
+}
+
+func TestWatchNew(t *testing.T) {
+	s1 := baseStatus()
+	s2 := withWatch(baseStatus(), "elevated", 40)
+
+	mn := runPolls(t, false, s1, s2)
+	if len(mn.cards) != 1 {
+		t.Fatalf("new watch should send 1 card, got %d", len(mn.cards))
+	}
+	if got := mn.cards[0].Header.Template; got != "yellow" {
+		t.Fatalf("elevated watch should use yellow template, got %s", got)
+	}
+}
+
+func TestWatchLevelUpgrade(t *testing.T) {
+	s1 := withWatch(baseStatus(), "elevated", 40)
+	s2 := withWatch(baseStatus(), "strong", 75)
+
+	mn := runPolls(t, false, s1, s2)
+	if len(mn.cards) != 1 {
+		t.Fatalf("level change should send 1 card, got %d", len(mn.cards))
+	}
+	if got := mn.cards[0].Header.Template; got != "red" {
+		t.Fatalf("strong watch should use red template, got %s", got)
+	}
+}
+
+func TestWatchChanceChange(t *testing.T) {
+	s1 := withWatch(baseStatus(), "elevated", 40)
+	s2 := withWatch(baseStatus(), "elevated", 55)
+
+	mn := runPolls(t, false, s1, s2)
+	if len(mn.cards) != 1 {
+		t.Fatalf("chance change should send 1 card, got %d", len(mn.cards))
+	}
+	if mn.cards[0].Header.Title.Content != "🔄 重置观察更新" {
+		t.Fatalf("unexpected title: %s", mn.cards[0].Header.Title.Content)
+	}
+}
+
+func TestWatchExpired(t *testing.T) {
+	s1 := withWatch(baseStatus(), "strong", 75)
+	s2 := baseStatus()
+
+	mn := runPolls(t, false, s1, s2)
+	if len(mn.cards) != 1 {
+		t.Fatalf("watch expiry should send 1 card, got %d", len(mn.cards))
+	}
+	if mn.cards[0].Header.Title.Content != "⌛ 重置观察已结束" {
+		t.Fatalf("unexpected title: %s", mn.cards[0].Header.Title.Content)
+	}
+}
+
+func TestCardJSONSchema(t *testing.T) {
+	card := feishu.NewCard("test", "blue").Markdown("**bold** text").HR().Note("note")
+	j, err := card.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 校验 schema 2.0 关键字段
+	if !contains(j, `"schema":"2.0"`) || !contains(j, `"tag":"markdown"`) || !contains(j, `"tag":"note"`) || !contains(j, `"tag":"hr"`) {
+		t.Fatalf("card json missing 2.0 fields: %s", j)
+	}
+}
+
+func contains(s, sub string) bool {
+	return len(s) >= len(sub) && (func() bool {
+		for i := 0; i+len(sub) <= len(s); i++ {
+			if s[i:i+len(sub)] == sub {
+				return true
+			}
+		}
+		return false
+	})()
+}

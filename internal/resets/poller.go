@@ -1,0 +1,366 @@
+package resets
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"tibocheck/internal/feishu"
+)
+
+// Notifier 通知发送接口（解耦 feishu.Client 便于测试）。
+type Notifier interface {
+	SendCard(ctx context.Context, card *feishu.Card) error
+}
+
+// Poller codex-resets 状态轮询器。
+type Poller struct {
+	client         *Client
+	notifier       Notifier
+	interval       time.Duration
+	firstRunNotify bool
+	logger         *slog.Logger
+
+	// 上次观察到的状态（用于 diff）
+	lastLatestResetID    string
+	lastScheduledID      string
+	lastWatchSignature   string
+	lastWatchLevel       string
+	lastWatchChance      *int
+	watchActive          bool
+	hasBaseline          bool
+}
+
+// NewPoller 创建轮询器。
+func NewPoller(client *Client, notifier Notifier, interval time.Duration, firstRunNotify bool, logger *slog.Logger) *Poller {
+	return &Poller{
+		client:         client,
+		notifier:       notifier,
+		interval:       interval,
+		firstRunNotify: firstRunNotify,
+		logger:         logger,
+	}
+}
+
+// Run 阻塞轮询直到 ctx 取消。
+func (p *Poller) Run(ctx context.Context) error {
+	ticker := time.NewTicker(p.interval)
+	defer ticker.Stop()
+
+	p.logger.Info("resets 轮询已启动", "interval", p.interval.String())
+
+	// 立即执行一次
+	p.pollWithBackoff(ctx)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			backoff := p.pollWithBackoff(ctx)
+			if backoff > 0 {
+				// 命中限流：按 Retry-After 重置轮询节奏
+				ticker.Reset(backoff)
+				p.logger.Warn("触发限流，退避后继续", "backoff", backoff.String())
+			}
+		}
+	}
+}
+
+// pollWithBackoff 轮询一次，返回需要退避的时长（0 表示无需退避）。
+func (p *Poller) pollWithBackoff(ctx context.Context) time.Duration {
+	err := p.poll(ctx)
+	if err == nil {
+		return 0
+	}
+	if errors.Is(err, ErrNotModified) {
+		return 0 // 304：资源未变化，正常静默
+	}
+	var rl *ErrRateLimited
+	if errors.As(err, &rl) {
+		if rl.RetryAfter > 0 {
+			return rl.RetryAfter
+		}
+		return p.interval // 未提供 Retry-After 时按原间隔重试
+	}
+	p.logger.Warn("轮询失败", "err", err)
+	return 0
+}
+
+// poll 执行一次轮询：拉取状态 → diff → 推送事件。
+func (p *Poller) poll(ctx context.Context) error {
+	status, err := p.client.GetStatus(ctx)
+	if err != nil {
+		return err
+	}
+	p.handle(ctx, status)
+	return nil
+}
+
+// handle 处理一个状态：首次建立基线，之后做 diff 并推送。
+func (p *Poller) handle(ctx context.Context, status *Status) {
+	if !p.hasBaseline {
+		p.hasBaseline = true
+		p.recordBaseline(status)
+		if p.firstRunNotify {
+			p.sendInitialStatus(ctx, status)
+		}
+		return
+	}
+
+	p.detectAndNotify(ctx, status)
+	p.recordBaseline(status)
+}
+
+// recordBaseline 记录当前状态作为下次 diff 基线。
+func (p *Poller) recordBaseline(status *Status) {
+	if status.Data.LatestReset != nil {
+		p.lastLatestResetID = status.Data.LatestReset.ID
+	}
+	if status.Data.ScheduledReset != nil {
+		p.lastScheduledID = status.Data.ScheduledReset.ID
+	}
+	if w := status.Data.ActiveWatch; w != nil {
+		p.lastWatchSignature = fmt.Sprintf("%s|%s|%s|%s", w.Level, fmt.Sprint(w.ResetChancePercent), w.ForecastWindow, w.ObservedAt.Format(time.RFC3339))
+		p.lastWatchLevel = w.Level
+		p.lastWatchChance = w.ResetChancePercent
+		p.watchActive = true
+	} else {
+		p.lastWatchSignature = ""
+		p.lastWatchLevel = ""
+		p.lastWatchChance = nil
+		p.watchActive = false
+	}
+}
+
+// detectAndNotify diff 检测变化并推送。
+func (p *Poller) detectAndNotify(ctx context.Context, status *Status) {
+	d := status.Data
+
+	// 1. 新的重置已执行
+	if d.LatestReset != nil && d.LatestReset.ID != p.lastLatestResetID {
+		p.notifyResetExecuted(ctx, d.LatestReset, d.ScheduledReset)
+	}
+
+	// 2. 新的预告（或预告更新）
+	if d.ScheduledReset != nil && d.ScheduledReset.ID != p.lastScheduledID {
+		p.notifyScheduled(ctx, d.ScheduledReset)
+	}
+	// 已在基线中的预告被撤回（消失）也提示
+	if d.ScheduledReset == nil && p.lastScheduledID != "" {
+		p.notifyScheduledCleared(ctx)
+	}
+
+	// 3. watch 变化
+	w := d.ActiveWatch
+	switch {
+	case w != nil && !p.watchActive:
+		// 新 watch 出现
+		p.notifyWatchNew(ctx, w)
+	case w != nil && p.watchActive:
+		if w.Level != p.lastWatchLevel {
+			// 等级变化（elevated → strong 升级 / strong → elevated 降级）
+			p.notifyWatchLevelChange(ctx, w, p.lastWatchLevel)
+		} else if sig := fmt.Sprintf("%s|%s|%s|%s", w.Level, fmt.Sprint(w.ResetChancePercent), w.ForecastWindow, w.ObservedAt.Format(time.RFC3339)); sig != p.lastWatchSignature {
+			// 概率/窗口/观测时间变化
+			p.notifyWatchUpdate(ctx, w)
+		}
+	case w == nil && p.watchActive:
+		// watch 过期
+		p.notifyWatchExpired(ctx)
+	}
+}
+
+// ---- 卡片渲染 ----
+
+const creditNote = "Data from codex-resets.com"
+
+func resetTypeLabel(t string) string {
+	switch t {
+	case "banked":
+		return "🏦 Banked Reset（额度结转）"
+	default:
+		return "✅ 常规重置"
+	}
+}
+
+func fmtTimeZH(t time.Time) string {
+	return t.In(time.FixedZone("CST", 8*3600)).Format("01-02 15:04") + " 北京时间"
+}
+
+func sourceLink(s Source) string {
+	if s.URL != "" {
+		label := "来源"
+		if s.Author != "" {
+			label = "来源 @" + s.Author
+		}
+		return fmt.Sprintf("[%s](%s)", label, s.URL)
+	}
+	return "来源: " + s.Type
+}
+
+// sendInitialStatus 启动时的当前状态卡片。
+func (p *Poller) sendInitialStatus(ctx context.Context, status *Status) {
+	d := status.Data
+	card := feishu.NewCard("🛰️ Codex Resets 监控已启动", "blue")
+
+	md := ""
+	if d.LatestReset != nil {
+		md += fmt.Sprintf("**最近一次重置**：%s（%s）\n", resetTypeLabel(d.LatestReset.ResetType), fmtTimeZH(d.LatestReset.AnnouncedAt))
+	} else {
+		md += "**最近一次重置**：暂无记录\n"
+	}
+	if d.Stats.DaysSinceLast != nil {
+		md += fmt.Sprintf("**距上次重置**：%.1f 天\n", *d.Stats.DaysSinceLast)
+	}
+	if d.Stats.AvgIntervalDays != nil {
+		md += fmt.Sprintf("**平均重置间隔**：%.1f 天\n", *d.Stats.AvgIntervalDays)
+	}
+	card.Markdown(md)
+
+	if d.ActiveWatch != nil {
+		p.appendWatchSection(card, d.ActiveWatch)
+	}
+	if d.ScheduledReset != nil {
+		p.appendScheduledSection(card, d.ScheduledReset)
+	}
+
+	card.Note(creditNote)
+	p.send(ctx, card)
+}
+
+// notifyResetExecuted 重置已执行。
+func (p *Poller) notifyResetExecuted(ctx context.Context, r *Reset, sched *Scheduled) {
+	card := feishu.NewCard("✅ Codex 额度已重置", "green")
+	sub := resetTypeLabel(r.ResetType)
+	card.Subtitle(sub)
+
+	card.Markdown(fmt.Sprintf("**公告时间**：%s\n%s\n%s",
+		fmtTimeZH(r.AnnouncedAt),
+		r.Text,
+		sourceLink(r.Source),
+	))
+	card.Note(creditNote)
+	p.send(ctx, card)
+}
+
+// notifyScheduled 新预告。
+func (p *Poller) notifyScheduled(ctx context.Context, s *Scheduled) {
+	card := feishu.NewCard("📢 Codex 重置预告", "orange")
+	card.Subtitle(resetTypeLabel(s.ResetType))
+
+	md := fmt.Sprintf("**预告时间**：%s\n", fmtTimeZH(s.AnnouncedAt))
+	if !s.ScheduledFor.IsZero() {
+		md += fmt.Sprintf("**预计执行**：%s\n", fmtTimeZH(s.ScheduledFor))
+	}
+	md += s.Text + "\n" + sourceLink(s.Source)
+	card.Markdown(md)
+	card.Note(creditNote)
+	p.send(ctx, card)
+}
+
+// notifyScheduledCleared 预告消失（已执行或撤回）。
+func (p *Poller) notifyScheduledCleared(ctx context.Context) {
+	card := feishu.NewCard("ℹ️ 重置预告已移除", "grey")
+	card.Markdown("之前的重置预告已从看板上移除（可能已执行或撤回）。")
+	card.Note(creditNote)
+	p.send(ctx, card)
+}
+
+// notifyWatchNew 新 watch。
+func (p *Poller) notifyWatchNew(ctx context.Context, w *Watch) {
+	card := feishu.NewCard("👀 重置观察开始", watchTemplate(w.Level))
+	p.appendWatchSection(card, w)
+	card.Note(creditNote + " · Watch 为 AI 预测，非官方承诺")
+	p.send(ctx, card)
+}
+
+// notifyWatchLevelChange watch 等级变化。
+func (p *Poller) notifyWatchLevelChange(ctx context.Context, w *Watch, fromLevel string) {
+	card := feishu.NewCard(watchTitle(w.Level), watchTemplate(w.Level))
+	card.Subtitle(fmt.Sprintf("观察等级变化：%s → %s", watchLevelLabel(fromLevel), watchLevelLabel(w.Level)))
+	p.appendWatchSection(card, w)
+	card.Note(creditNote + " · Watch 为 AI 预测，非官方承诺")
+	p.send(ctx, card)
+}
+
+// notifyWatchUpdate watch 概率/窗口更新。
+func (p *Poller) notifyWatchUpdate(ctx context.Context, w *Watch) {
+	card := feishu.NewCard("🔄 重置观察更新", watchTemplate(w.Level))
+	p.appendWatchSection(card, w)
+	card.Note(creditNote + " · Watch 为 AI 预测，非官方承诺")
+	p.send(ctx, card)
+}
+
+// notifyWatchExpired watch 过期。
+func (p *Poller) notifyWatchExpired(ctx context.Context) {
+	card := feishu.NewCard("⌛ 重置观察已结束", "grey")
+	card.Markdown("此前的重置观察窗口已过期，暂无活跃观察。")
+	card.Note(creditNote)
+	p.send(ctx, card)
+}
+
+// appendWatchSection 向卡片追加 watch 详情。
+func (p *Poller) appendWatchSection(card *feishu.Card, w *Watch) {
+	card.HR()
+	md := fmt.Sprintf("**观察等级**：%s\n", watchLevelLabel(w.Level))
+	if w.ResetChancePercent != nil {
+		md += fmt.Sprintf("**重置概率**：%d%%\n", *w.ResetChancePercent)
+	}
+	md += fmt.Sprintf("**预报窗口**：%s\n", w.ForecastWindow)
+	md += fmt.Sprintf("**观察时间**：%s\n", fmtTimeZH(w.ObservedAt))
+	md += fmt.Sprintf("**窗口截止**：%s\n", fmtTimeZH(w.ExpiresAt))
+	md += w.Text + "\n" + sourceLink(w.Source)
+	card.Markdown(md)
+}
+
+// appendScheduledSection 向卡片追加 scheduled 详情。
+func (p *Poller) appendScheduledSection(card *feishu.Card, s *Scheduled) {
+	card.HR()
+	card.Markdown(fmt.Sprintf("**待执行预告**：%s\n**预计执行**：%s\n%s",
+		s.Text,
+		fmtTimeZH(s.ScheduledFor),
+		sourceLink(s.Source),
+	))
+}
+
+func watchLevelLabel(level string) string {
+	switch level {
+	case "strong":
+		return "🔴 强（Strong）"
+	case "elevated":
+		return "🟡 中（Elevated）"
+	default:
+		return level
+	}
+}
+
+func watchTitle(level string) string {
+	switch level {
+	case "strong":
+		return "🔴 重置概率升高：Strong"
+	case "elevated":
+		return "🟡 重置概率升高：Elevated"
+	default:
+		return "👀 重置观察更新"
+	}
+}
+
+func watchTemplate(level string) string {
+	switch level {
+	case "strong":
+		return "red"
+	case "elevated":
+		return "yellow"
+	default:
+		return "blue"
+	}
+}
+
+func (p *Poller) send(ctx context.Context, card *feishu.Card) {
+	if err := p.notifier.SendCard(ctx, card); err != nil {
+		p.logger.Error("推送卡片失败", "err", err)
+	}
+}

@@ -1,0 +1,17 @@
+# TiboCheck 配置示例
+# 复制为 config.yaml 后填写
+
+feishu:
+  app_id: "cli_xxx"
+  app_secret: "xxx"
+  chat_id: "oc_xxx"          # 监控群 chat_id（机器人拉进群后获取）
+  dry_run: false             # true 时只打印卡片 JSON 不实际发送
+
+resets:
+  enabled: true
+  base_url: "https://codex-resets.com"
+  poll_interval: 30s         # 轮询间隔，配合 ETag/304 成本极低
+  first_run_notify: true     # 启动时推送一次当前状态
+
+log:
+  level: "info"              # debug | info | warn | error
