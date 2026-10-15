@@ -3,8 +3,6 @@ package engine
 import (
 	"context"
 	"fmt"
-	"sort"
-	"strings"
 	"time"
 
 	"tibocheck/internal/feishu"
@@ -217,21 +215,6 @@ func BuildDigestCard(snap *sub2api.Snapshot, chartSpec map[string]any) *feishu.C
 	}
 	card.Table(columns, rows, 10)
 
-	// ---- 平台预估剩余合计（中位费率口径） ----
-	if totals := pools.PoolEstimatedRemaining(snap.Accounts, sub2api.WindowWeekly); len(totals) > 0 {
-		parts := make([]string, 0, len(totals))
-		for platform, total := range totals {
-			parts = append(parts, fmt.Sprintf("%s ~%s", feishu.DisplayPlatform(platform), money(total)))
-		}
-		sort.Strings(parts)
-		card.Markdown(fmt.Sprintf("**💰 周预算预估剩余合计**：%s", strings.Join(parts, " · ")))
-	}
-
-	// ---- 周预算进度条（linearProgress：每账号一根彩色进度条） ----
-	if bars := buildProgressBars(snap); bars != nil {
-		card.Chart(bars, "16:9")
-	}
-
 	// ---- 趋势图（有足够历史数据时） ----
 	if chartSpec != nil {
 		card.Chart(chartSpec, "16:9")
@@ -328,36 +311,5 @@ func pctColor(pct float64) string {
 		return "yellow"
 	default:
 		return "green"
-	}
-}
-
-// buildProgressBars 周预算横向进度条图（VChart linearProgress，Bitable 进度条样式）。
-func buildProgressBars(snap *sub2api.Snapshot) map[string]any {
-	values := make([]map[string]any, 0, len(snap.Accounts))
-	for _, acc := range snap.Accounts {
-		wk := acc.Window(sub2api.WindowWeekly)
-		if wk == nil {
-			continue
-		}
-		values = append(values, map[string]any{
-			"type":  fmt.Sprintf("%s · %s", acc.Name, feishu.DisplayPlatform(acc.Platform)),
-			"value": wk.UsedPercent / 100, // linearProgress 取 0-1
-			"text":  fmt.Sprintf("%.0f%%", wk.UsedPercent),
-		})
-	}
-	if len(values) == 0 {
-		return nil
-	}
-	return map[string]any{
-		"type":    "linearProgress",
-		"title":   map[string]any{"text": "周预算使用进度"},
-		"data":    map[string]any{"values": values},
-		"direction": "horizontal",
-		"xField":  "value",
-		"yField":  "type",
-		"seriesField": "type",
-		"axes": []map[string]any{
-			{"orient": "left", "domainLine": map[string]any{"visible": false}},
-		},
 	}
 }

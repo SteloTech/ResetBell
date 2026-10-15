@@ -331,7 +331,6 @@ func TestDigestRemainingColumn(t *testing.T) {
 		"28% (~$6.61)", // 439：中位费率 × 72
 		"16% (~$7.71)", // 441：1.4690232 × 84/16
 		"3% (21/21 次)", // grok：显式配额
-		"周预算预估剩余合计",
 	} {
 		if !contains(j, want) {
 			t.Errorf("卡片缺少 %q", want)
@@ -344,6 +343,10 @@ func TestDigestRemainingColumn(t *testing.T) {
 	// 不应再有独立列（列头 display_name 形式）
 	if contains(j, `"display_name":"预估剩余"`) {
 		t.Error("预估剩余应为括号内联，不再是独立列")
+	}
+	// 合计行与周预算进度条图都已移除
+	if contains(j, "预估剩余合计") || contains(j, "linearProgress") {
+		t.Error("合计行/进度条图应已移除")
 	}
 }
 

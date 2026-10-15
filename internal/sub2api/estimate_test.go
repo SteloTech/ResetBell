@@ -136,23 +136,6 @@ func TestRatePoolsPerPlatform(t *testing.T) {
 	}
 }
 
-// TestPoolEstimatedRemaining 平台合计。
-func TestPoolEstimatedRemaining(t *testing.T) {
-	accounts := []*Account{
-		accWith(1, "openai", wk(16, 1.4690232)),
-		accWith(2, "openai", wk(0, 0)),
-		accWith(3, "kimi", wk(33, 0)), // kimi 无成本样本 → 不出现
-	}
-	totals := BuildRatePools(accounts, WindowWeekly).PoolEstimatedRemaining(accounts, WindowWeekly)
-	if _, ok := totals["kimi"]; ok {
-		t.Fatal("kimi 无有效费率，不应出现合计")
-	}
-	want := 1.4690232*84/16 + (1.4690232/16)*100
-	if math.Abs(totals["openai"]-want) > 1e-6 {
-		t.Fatalf("openai 合计 = %v, want %v", totals["openai"], want)
-	}
-}
-
 // TestMergeBatchUsage 批量用量合并：成本/token 落窗 + grok 显式额度挂周窗。
 func TestMergeBatchUsage(t *testing.T) {
 	limit, remaining := 21.0, 21.0

@@ -106,30 +106,6 @@ func (p *RatePool) EstimateRemaining(w *Window) *float64 {
 	return &est
 }
 
-// PoolEstimatedRemaining 全平台预估剩余合计（USD），按平台分组返回。
-// 无有效费率的平台不出现在结果中。
-func (p *RatePools) PoolEstimatedRemaining(accounts []*Account, kind WindowKind) map[string]float64 {
-	out := map[string]float64{}
-	if p == nil {
-		return out
-	}
-	for _, acc := range accounts {
-		if acc == nil {
-			continue
-		}
-		w := acc.Window(kind)
-		if w == nil {
-			continue
-		}
-		est := p.For(acc.Platform).EstimateRemaining(w)
-		if est == nil {
-			continue
-		}
-		out[acc.Platform] += *est
-	}
-	return out
-}
-
 func clampPct(v float64) float64 {
 	if v < 0 {
 		return 0
