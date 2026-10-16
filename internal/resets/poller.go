@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"tibocheck/internal/feishu"
@@ -31,6 +32,7 @@ type Poller struct {
 	lastWatchSignature   string
 	lastWatchLevel       string
 	lastWatchChance      *int
+	lastWatchNotifyAt    time.Time // 上次 watch 推送时间（更新类冷却用）
 	watchActive          bool
 	hasBaseline          bool
 }
@@ -144,7 +146,7 @@ func (p *Poller) recordBaseline(status *Status) {
 		p.lastScheduledID = status.Data.ScheduledReset.ID
 	}
 	if w := status.Data.ActiveWatch; w != nil {
-		p.lastWatchSignature = fmt.Sprintf("%s|%s|%s|%s", w.Level, fmt.Sprint(w.ResetChancePercent), w.ForecastWindow, w.ObservedAt.Format(time.RFC3339))
+		p.lastWatchSignature = watchSignature(w)
 		p.lastWatchLevel = w.Level
 		p.lastWatchChance = w.ResetChancePercent
 		p.watchActive = true
@@ -189,18 +191,39 @@ func (p *Poller) detectAndNotify(ctx context.Context, status *Status) {
 	case w != nil && !p.watchActive:
 		// 新 watch 出现
 		p.notifyWatchNew(ctx, w)
+		p.lastWatchNotifyAt = time.Now()
 	case w != nil && p.watchActive:
 		if w.Level != p.lastWatchLevel {
 			// 等级变化（elevated → strong 升级 / strong → elevated 降级）
 			p.notifyWatchLevelChange(ctx, w, p.lastWatchLevel)
-		} else if sig := fmt.Sprintf("%s|%s|%s|%s", w.Level, fmt.Sprint(w.ResetChancePercent), w.ForecastWindow, w.ObservedAt.Format(time.RFC3339)); sig != p.lastWatchSignature {
-			// 概率/窗口/观测时间变化
-			p.notifyWatchUpdate(ctx, w)
+			p.lastWatchNotifyAt = time.Now()
+		} else if sig := watchSignature(w); sig != p.lastWatchSignature {
+			// 概率/窗口/观测时间变化。冷却兜底：上游字段高频抖动时不重复刷屏。
+			if now := time.Now(); now.Sub(p.lastWatchNotifyAt) >= watchUpdateCooldown {
+				p.notifyWatchUpdate(ctx, w)
+				p.lastWatchNotifyAt = now
+			} else {
+				p.logger.Debug("watch 更新在冷却期内，跳过推送", "signature", sig)
+			}
 		}
 	case w == nil && p.watchActive:
 		// watch 过期
 		p.notifyWatchExpired(ctx)
 	}
+}
+
+// watchUpdateCooldown 同一 watch 的「更新」类推送最小间隔（防上游字段抖动刷屏）。
+const watchUpdateCooldown = 30 * time.Minute
+
+// watchSignature watch 内容签名（用于变化检测）。
+// 注意：ResetChancePercent 是指针，必须解引用后再格式化——
+// 直接 fmt.Sprint 指针会打印内存地址，每次解析都不同，导致每次轮询都误判为「有变化」。
+func watchSignature(w *Watch) string {
+	chance := "nil"
+	if w.ResetChancePercent != nil {
+		chance = strconv.Itoa(*w.ResetChancePercent)
+	}
+	return fmt.Sprintf("%s|%s|%s|%s", w.Level, chance, w.ForecastWindow, w.ObservedAt.Format(time.RFC3339))
 }
 
 // ---- 卡片渲染 ----

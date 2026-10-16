@@ -244,3 +244,87 @@ func TestEventTogglesAllOn(t *testing.T) {
 		t.Fatalf("默认应推送新重置卡, got %d", len(mn.cards))
 	}
 }
+
+// TestWatchNoDuplicateOnSameValues 回归：watch 内容不变时不应重复推送。
+// 关键点——每次 JSON 解析都会新建 *int，若签名里直接格式化指针会打印地址，
+// 导致每轮轮询都误判为「有变化」而重复刷屏。
+func TestWatchNoDuplicateOnSameValues(t *testing.T) {
+	p := NewPoller(nil, &mockNotifier{}, time.Second, false, testLogger())
+	mn := p.notifier.(*mockNotifier)
+
+	// 基线：无 watch
+	p.handle(context.Background(), baseStatus())
+	if len(mn.cards) != 0 {
+		t.Fatalf("基线不应推送, got %d", len(mn.cards))
+	}
+
+	// 第一次出现 watch → 推「新观察」1 张
+	p.handle(context.Background(), withWatch(baseStatus(), "elevated", 40))
+	if len(mn.cards) != 1 {
+		t.Fatalf("新 watch 应推 1 张, got %d", len(mn.cards))
+	}
+
+	// 后续 5 轮：内容完全相同，但是新的 Status/指针实例（模拟每轮 JSON 解析）
+	for i := 0; i < 5; i++ {
+		p.handle(context.Background(), withWatch(baseStatus(), "elevated", 40))
+	}
+	if len(mn.cards) != 1 {
+		t.Fatalf("内容未变化不应重复推送, got %d 张", len(mn.cards))
+	}
+}
+
+// TestWatchUpdateAfterCooldown 冷却语义：
+// 新观察卡片后的高频变化被拦住；冷却过后再变化 → 推送更新卡。
+func TestWatchUpdateAfterCooldown(t *testing.T) {
+	p := NewPoller(nil, &mockNotifier{}, time.Second, false, testLogger())
+	mn := p.notifier.(*mockNotifier)
+
+	p.handle(context.Background(), withWatch(baseStatus(), "elevated", 40)) // 新观察(1)
+	p.handle(context.Background(), withWatch(baseStatus(), "elevated", 75)) // 冷却内 → 跳过
+	if len(mn.cards) != 1 {
+		t.Fatalf("冷却内变化不应推送, got %d", len(mn.cards))
+	}
+
+	// 冷却过后再变化 → 应推送
+	p.lastWatchNotifyAt = time.Now().Add(-31 * time.Minute)
+	p.handle(context.Background(), withWatch(baseStatus(), "elevated", 85))
+	if len(mn.cards) != 2 {
+		t.Fatalf("冷却后变化应推送, got %d", len(mn.cards))
+	}
+	if mn.cards[1].Header.Title.Content != "🔄 重置观察更新" {
+		t.Fatalf("第二张应是更新卡, got %q", mn.cards[1].Header.Title.Content)
+	}
+}
+
+// TestWatchUpdateCooldownBlocksBurst 冷却期内的高频变化不刷屏。
+func TestWatchUpdateCooldownBlocksBurst(t *testing.T) {
+	p := NewPoller(nil, &mockNotifier{}, time.Second, false, testLogger())
+	mn := p.notifier.(*mockNotifier)
+
+	p.handle(context.Background(), withWatch(baseStatus(), "elevated", 40)) // 新观察(1)
+	// 紧接着连续抖动：同一 watch 未过冷却 → 只推改变等级前的第一张，其余跳过
+	for _, c := range []int{50, 60, 70, 80, 90} {
+		p.handle(context.Background(), withWatch(baseStatus(), "elevated", c))
+	}
+	if len(mn.cards) != 1 {
+		t.Fatalf("冷却期内抖动不应刷屏, got %d 张", len(mn.cards))
+	}
+}
+
+// TestWatchSignatureDerefsPointer 签名必须解引用指针（防地址进入签名）。
+func TestWatchSignatureDerefsPointer(t *testing.T) {
+	a, b := 40, 40
+	w1 := &Watch{Level: "elevated", ResetChancePercent: &a, ForecastWindow: "24h"}
+	w2 := &Watch{Level: "elevated", ResetChancePercent: &b, ForecastWindow: "24h"}
+	if watchSignature(w1) != watchSignature(w2) {
+		t.Fatal("相同内容的不同指针实例签名必须相等")
+	}
+	if watchSignature(w1) == "" || watchSignature(&Watch{Level: "elevated"}) == "" {
+		t.Fatal("签名不应为空")
+	}
+	// nil 概率与 0 概率应可区分
+	zero := 0
+	if watchSignature(&Watch{Level: "elevated"}) == watchSignature(&Watch{Level: "elevated", ResetChancePercent: &zero}) {
+		t.Fatal("nil 与 0 概率签名应不同")
+	}
+}
