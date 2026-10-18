@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -311,6 +312,16 @@ func main() {
 		}
 		poller := resets.NewPoller(resetsClient, feishuClient, cfg.Resets.PollInterval, firstRunNotify, logger)
 		poller.OnStatus(botInstance.SaveResetsStatus)
+		// 从持久化状态恢复 diff 基线：重启后不会把已通知过的事件再推一遍
+		if raw, ok, _ := st.GetKV("resets_status"); ok && raw != "" {
+			var saved resets.Status
+			if err := json.Unmarshal([]byte(raw), &saved); err == nil {
+				poller.RestoreBaseline(&saved)
+				slog.Debug("已从持久化状态恢复 resets 基线")
+			} else {
+				slog.Warn("恢复 resets 基线失败（忽略）", "err", err)
+			}
+		}
 		// 事件级推送开关
 		resetsDisabled := map[string]bool{}
 		for name, on := range map[string]*bool{

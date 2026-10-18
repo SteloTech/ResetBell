@@ -40,10 +40,39 @@ type Poller struct {
 	// 防止上游 scheduled_reset 抖动导致「📢 预告」刷屏；预告消失不再推送。
 	pendingScheduledID     string // 出现中、尚未确认的新预告 ID
 	pendingScheduledStreak int    // 该 ID 已被连续观察到的次数
+
+	// 事件级去重：同一事件 ID 在去重窗口内只推一次
+	//（预告撤回后重新出现、频繁重启等场景不重复推送）。
+	notifiedEvents map[string]time.Time
 }
 
 // scheduledStablePolls scheduled 出现/消失需连续观察到的轮数（防抖）。
 const scheduledStablePolls = 2
+
+// notifyDupeTTL 同一事件 ID 的去重窗口。
+const notifyDupeTTL = 24 * time.Hour
+
+// recentlyNotified 该事件 key 是否在去重窗口内已推送过。
+func (p *Poller) recentlyNotified(key string) bool {
+	if p.notifiedEvents == nil {
+		return false
+	}
+	t, ok := p.notifiedEvents[key]
+	return ok && time.Since(t) < notifyDupeTTL
+}
+
+// markNotified 记录事件 key 的推送时间（顺带清理过期项）。
+func (p *Poller) markNotified(key string, now time.Time) {
+	if p.notifiedEvents == nil {
+		p.notifiedEvents = map[string]time.Time{}
+	}
+	for k, t := range p.notifiedEvents {
+		if now.Sub(t) >= notifyDupeTTL {
+			delete(p.notifiedEvents, k)
+		}
+	}
+	p.notifiedEvents[key] = now
+}
 
 // NewPoller 创建轮询器。
 func NewPoller(client *Client, notifier Notifier, interval time.Duration, firstRunNotify bool, logger *slog.Logger) *Poller {
@@ -147,6 +176,19 @@ func (p *Poller) handle(ctx context.Context, status *Status) {
 
 	p.detectAndNotify(ctx, status)
 	p.recordBaseline(status)
+}
+
+// RestoreBaseline 从持久化状态恢复 diff 基线（进程启动时、首次轮询前调用），
+// 避免重启后把重启前已通知过的事件再推一遍。仅在尚未建立基线时生效。
+func (p *Poller) RestoreBaseline(status *Status) {
+	if p.hasBaseline {
+		return
+	}
+	p.hasBaseline = true
+	p.recordBaseline(status)
+	if s := status.Data.ScheduledReset; s != nil {
+		p.lastScheduledID = s.ID
+	}
 }
 
 // recordBaseline 记录当前状态作为下次 diff 基线。
@@ -318,6 +360,10 @@ func (p *Poller) sendInitialStatus(ctx context.Context, status *Status) {
 
 // notifyResetExecuted 重置已执行。
 func (p *Poller) notifyResetExecuted(ctx context.Context, r *Reset, sched *Scheduled) {
+	if p.recentlyNotified("reset:" + r.ID) {
+		p.logger.Debug("重置事件在去重窗口内，跳过推送", "id", r.ID)
+		return
+	}
 	card := feishu.NewCard("✅ Codex 额度已重置", "green")
 	sub := resetTypeLabel(r.ResetType)
 	card.Subtitle(sub)
@@ -328,11 +374,18 @@ func (p *Poller) notifyResetExecuted(ctx context.Context, r *Reset, sched *Sched
 		sourceLink(r.Source),
 	))
 	card.Note(creditNote)
-	p.send(ctx, card)
+	if err := p.send(ctx, card); err == nil {
+		p.markNotified("reset:"+r.ID, time.Now())
+	}
 }
 
-// notifyScheduled 新预告。
+// notifyScheduled 新预告。同一预告 ID 在去重窗口内只推一次
+//（撤回后重新出现、重启后恢复基线等场景不重复推送）。
 func (p *Poller) notifyScheduled(ctx context.Context, s *Scheduled) {
+	if p.recentlyNotified("sched:" + s.ID) {
+		p.logger.Debug("预告在去重窗口内，跳过推送", "id", s.ID)
+		return
+	}
 	card := feishu.NewCard("📢 Codex 重置预告", "orange")
 	card.Subtitle(resetTypeLabel(s.ResetType))
 
@@ -343,7 +396,9 @@ func (p *Poller) notifyScheduled(ctx context.Context, s *Scheduled) {
 	md += s.Text + "\n" + sourceLink(s.Source)
 	card.Markdown(md)
 	card.Note(creditNote)
-	p.send(ctx, card)
+	if err := p.send(ctx, card); err == nil {
+		p.markNotified("sched:"+s.ID, time.Now())
+	}
 }
 
 // notifyWatchNew 新 watch。
@@ -436,8 +491,10 @@ func watchTemplate(level string) string {
 	}
 }
 
-func (p *Poller) send(ctx context.Context, card *feishu.Card) {
+func (p *Poller) send(ctx context.Context, card *feishu.Card) error {
 	if err := p.notifier.SendCard(ctx, card); err != nil {
 		p.logger.Error("推送卡片失败", "err", err)
+		return err
 	}
+	return nil
 }

@@ -360,6 +360,53 @@ func TestWatchUpdateCooldownBlocksBurst(t *testing.T) {
 	}
 }
 
+// TestScheduledAnnounceDedupSameID 回归：同一预告 ID 在去重窗口内只推一次——
+// 撤回后重新出现（消音→基线已清空→再次确认出现）不应重复推送「📢 预告」。
+func TestScheduledAnnounceDedupSameID(t *testing.T) {
+	sched := withScheduled(baseStatus(), "sched-1")
+	clear := baseStatus()
+
+	p := NewPoller(nil, &mockNotifier{}, time.Second, false, testLogger())
+	for _, s := range []*Status{sched, sched, clear, clear, sched, sched} {
+		p.handle(context.Background(), s)
+	}
+	if got := len(p.notifier.(*mockNotifier).cards); got != 1 {
+		t.Fatalf("同一预告 ID 24h 内应只推 1 张, got %d 张", got)
+	}
+
+	// 去重窗口过后重新出现（撤回→再发布）→ 恢复推送
+	for k := range p.notifiedEvents {
+		p.notifiedEvents[k] = time.Now().Add(-25 * time.Hour) // 模拟窗口过期
+	}
+	for _, s := range []*Status{clear, sched, sched} {
+		p.handle(context.Background(), s)
+	}
+	if got := len(p.notifier.(*mockNotifier).cards); got != 2 {
+		t.Fatalf("去重窗口过期后应再推 1 张, got %d 张", got)
+	}
+}
+
+// TestRestoreBaselineNoRepushOnRestart 重启恢复基线：持久化状态里已有的事件
+// （lastest_reset / scheduled）恢复后不再当作新事件重复推送。
+func TestRestoreBaselineNoRepushOnRestart(t *testing.T) {
+	saved := withScheduled(baseStatus(), "sched-1")
+
+	//「重启后」的新 poller：先恢复基线，再轮询同样的状态 → 不应推送
+	p := NewPoller(nil, &mockNotifier{}, time.Second, false, testLogger())
+	p.RestoreBaseline(saved)
+	p.handle(context.Background(), withScheduled(baseStatus(), "sched-1"))
+	if len(p.notifier.(*mockNotifier).cards) != 0 {
+		t.Fatalf("恢复基线后不应重复推送, got %d 张", len(p.notifier.(*mockNotifier).cards))
+	}
+
+	// 真正的新事件（新 ID）仍正常推送
+	p.handle(context.Background(), withScheduled(baseStatus(), "sched-2"))
+	p.handle(context.Background(), withScheduled(baseStatus(), "sched-2"))
+	if len(p.notifier.(*mockNotifier).cards) != 1 {
+		t.Fatalf("新预告应正常推送 1 张, got %d 张", len(p.notifier.(*mockNotifier).cards))
+	}
+}
+
 // TestWatchSignatureDerefsPointer 签名必须解引用指针（防地址进入签名）。
 func TestWatchSignatureDerefsPointer(t *testing.T) {
 	a, b := 40, 40
