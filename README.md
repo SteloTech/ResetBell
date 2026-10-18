@@ -137,13 +137,15 @@ docker compose restart
 
 ## 推送开关
 
-`config.yaml` 中三级开关，删掉某行或设 `false` 即关闭，缺省全开：
+`config.yaml` 中三级开关，删掉某行或设 `false` 即关闭。**默认只推五类**：
+📢 预告发布、✅ 重置已执行、🟢 该用了（额度快重置）、🏦 Bank 额度临期、⚠️ 账号异常。
+预告**消失/撤回不再推送**（由「✅ 已重置」卡或看板自然清理覆盖）。
 
 - `engine.rules`：七个提醒规则独立开关（good_time / burn_fast / weekly_warn /
   weekly_urgent / window_burn / credits_expire / anomaly）
 - `engine.windows`：`5h` / `weekly` / `monthly` 窗口粒度——比例类提醒只对开启的
   窗口生效（如只留 `weekly`，5h 窗口不再推"该用了/烧太快/用量告警"）
-- `engine.digest_enabled`：每日摘要
+- `engine.digest_enabled`：每日摘要（默认关）
 - `resets.events`：`reset_executed` / `scheduled` / `watch` 事件级开关
 
 ## 已知限制（后续待办）

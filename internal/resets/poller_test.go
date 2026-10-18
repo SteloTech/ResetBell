@@ -110,18 +110,29 @@ func TestNewScheduled(t *testing.T) {
 	}
 }
 
-func TestScheduledCleared(t *testing.T) {
+// TestScheduledClearedNoPush 回归：预告消失不推送「已移除」卡，仅静默更新基线。
+func TestScheduledClearedNoPush(t *testing.T) {
 	s1 := withScheduled(baseStatus(), "sched-1")
 	s2 := baseStatus()
 
-	mn := runPolls(t, false, s1, s2, s2) // 需连续 2 次观察到消失才推送（防抖）
-	if len(mn.cards) != 1 {
-		t.Fatalf("cleared scheduled should send 1 card, got %d", len(mn.cards))
+	mn := runPolls(t, false, s1, s2, s2, s2)
+	if len(mn.cards) != 0 {
+		t.Fatalf("预告消失不应推送卡片, got %d 张", len(mn.cards))
+	}
+
+	// 基线已更新：同一个预告 ID 再次出现仍会正常推送（连续确认后）
+	sched := withScheduled(baseStatus(), "sched-1")
+	p := NewPoller(nil, &mockNotifier{}, time.Second, false, testLogger())
+	for _, s := range []*Status{s2, sched, sched} {
+		p.handle(context.Background(), s)
+	}
+	if len(p.notifier.(*mockNotifier).cards) != 1 {
+		t.Fatalf("预告重新出现(连续确认)应推 1 张, got %d 张", len(p.notifier.(*mockNotifier).cards))
 	}
 }
 
 // TestScheduledFlappingNoSpam 回归：上游 scheduled_reset 出现/消失抖动时，
-// 「新预告 ↔ 已移除」不应刷屏（每次抖动都只被单轮观察到，不满足防抖确认数）。
+// 「📢 预告」不应刷屏（出现需连续 2 次确认，抖动模式下永远凑不满）。
 func TestScheduledFlappingNoSpam(t *testing.T) {
 	sched := withScheduled(baseStatus(), "sched-1")
 	clear := baseStatus()
@@ -131,20 +142,19 @@ func TestScheduledFlappingNoSpam(t *testing.T) {
 		t.Fatalf("抖动期不应推送任何卡片, got %d 张", len(mn.cards))
 	}
 
-	// 抖动停止、状态稳定后，恢复正常推送
-	stable := baseStatus()
-	if s := stable.Data.ScheduledReset; s != nil {
-		t.Fatal("test setup: stable status should have no scheduled")
-	}
+	// 抖动停止、预告稳定后，恢复正常推送
 	p := NewPoller(nil, &mockNotifier{}, time.Second, false, testLogger())
-	for _, s := range []*Status{sched, sched, stable, stable, stable} {
+	for _, s := range []*Status{clear, sched, sched} {
 		p.handle(context.Background(), s)
+	}
+	if got := len(p.notifier.(*mockNotifier).cards); got != 1 {
+		t.Fatalf("稳定后应推 1 张预告卡, got %d 张", got)
 	}
 }
 
-// TestScheduledClearedSuppressedOnExecuted 回归：预告被执行时
-// （latest_reset 变化 + scheduled_reset 消失），只推「已重置」，不再推「已移除」。
-func TestScheduledClearedSuppressedOnExecuted(t *testing.T) {
+// TestResetExecutedClearsScheduled 回归：预告被执行
+// （latest_reset 变化 + scheduled_reset 消失）只推「已重置」一张卡。
+func TestResetExecutedClearsScheduled(t *testing.T) {
 	s1 := withScheduled(baseStatus(), "sched-1")
 	s2 := baseStatus()
 	s2.Data.LatestReset = &Reset{ID: "reset-2", ResetType: "regular"}

@@ -11,7 +11,11 @@ resets:
   enabled: true
   base_url: "https://codex-resets.com"
   poll_interval: 30s         # 轮询间隔，配合 ETag/304 成本极低
-  first_run_notify: true     # 启动时推送一次当前状态
+  first_run_notify: false
+  events:                    # 默认只推「预告发布 + 已重置」；watch 日志级记录不推送
+    reset_executed: true     # ✅ 新重置已执行
+    scheduled: true          # ⏳ 预告发布（消失/撤回不再推送）
+    watch: false             # 👀 活跃观察
 
 sub2api:
   enabled: true
@@ -27,6 +31,15 @@ sub2api:
 engine:
   enabled: true
   daily_digest_at: "09:00"   # 每日摘要时间（北京时间）
+  digest_enabled: false      # 默认关，设 true 恢复
+  rules:                     # 默认推 🟢 该用了 / 🏦 Bank 临期 / ⚠️ 账号异常
+    good_time: true
+    credits_expire: true
+    anomaly: true
+    burn_fast: false
+    weekly_warn: false
+    weekly_urgent: false
+    window_burn: false
   # 以下阈值均有默认值，按需覆盖
   # weekly_warn: 80           # 周预算告警阈值 %
   # weekly_urgent: 95         # 周预算告急阈值 %
