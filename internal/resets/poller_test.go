@@ -101,7 +101,7 @@ func TestNewScheduled(t *testing.T) {
 	s1 := baseStatus()
 	s2 := withScheduled(baseStatus(), "sched-1")
 
-	mn := runPolls(t, false, s1, s2)
+	mn := runPolls(t, false, s1, s2, s2) // 需连续 2 次观察到才推送（防抖）
 	if len(mn.cards) != 1 {
 		t.Fatalf("new scheduled should send 1 card, got %d", len(mn.cards))
 	}
@@ -114,9 +114,47 @@ func TestScheduledCleared(t *testing.T) {
 	s1 := withScheduled(baseStatus(), "sched-1")
 	s2 := baseStatus()
 
-	mn := runPolls(t, false, s1, s2)
+	mn := runPolls(t, false, s1, s2, s2) // 需连续 2 次观察到消失才推送（防抖）
 	if len(mn.cards) != 1 {
 		t.Fatalf("cleared scheduled should send 1 card, got %d", len(mn.cards))
+	}
+}
+
+// TestScheduledFlappingNoSpam 回归：上游 scheduled_reset 出现/消失抖动时，
+// 「新预告 ↔ 已移除」不应刷屏（每次抖动都只被单轮观察到，不满足防抖确认数）。
+func TestScheduledFlappingNoSpam(t *testing.T) {
+	sched := withScheduled(baseStatus(), "sched-1")
+	clear := baseStatus()
+
+	mn := runPolls(t, false, sched, clear, sched, clear, sched, clear, sched, clear, sched, clear)
+	if len(mn.cards) != 0 {
+		t.Fatalf("抖动期不应推送任何卡片, got %d 张", len(mn.cards))
+	}
+
+	// 抖动停止、状态稳定后，恢复正常推送
+	stable := baseStatus()
+	if s := stable.Data.ScheduledReset; s != nil {
+		t.Fatal("test setup: stable status should have no scheduled")
+	}
+	p := NewPoller(nil, &mockNotifier{}, time.Second, false, testLogger())
+	for _, s := range []*Status{sched, sched, stable, stable, stable} {
+		p.handle(context.Background(), s)
+	}
+}
+
+// TestScheduledClearedSuppressedOnExecuted 回归：预告被执行时
+// （latest_reset 变化 + scheduled_reset 消失），只推「已重置」，不再推「已移除」。
+func TestScheduledClearedSuppressedOnExecuted(t *testing.T) {
+	s1 := withScheduled(baseStatus(), "sched-1")
+	s2 := baseStatus()
+	s2.Data.LatestReset = &Reset{ID: "reset-2", ResetType: "regular"}
+
+	mn := runPolls(t, false, s1, s2, s2)
+	if len(mn.cards) != 1 {
+		t.Fatalf("应只推 1 张重置卡, got %d 张", len(mn.cards))
+	}
+	if mn.cards[0].Header.Title.Content != "✅ Codex 额度已重置" {
+		t.Fatalf("应是重置卡, got %q", mn.cards[0].Header.Title.Content)
 	}
 }
 
@@ -208,7 +246,8 @@ func TestEventToggles(t *testing.T) {
 	p.SetEnabledEvents(map[string]bool{"reset_executed": true})
 
 	p.handle(context.Background(), base)
-	p.handle(context.Background(), next) // 触发新重置 + 新预告
+	p.handle(context.Background(), next) // 出现预告（待确认）
+	p.handle(context.Background(), next) // 连续第 2 次确认 → 触发新预告
 
 	// 只剩预告卡片（重置被关）
 	if len(mn.cards) != 1 {

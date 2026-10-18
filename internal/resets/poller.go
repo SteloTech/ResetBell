@@ -27,15 +27,25 @@ type Poller struct {
 	enabledEvents  map[string]bool      // 关闭的事件类型（空 = 全开）
 
 	// 上次观察到的状态（用于 diff）
-	lastLatestResetID    string
-	lastScheduledID      string
-	lastWatchSignature   string
-	lastWatchLevel       string
-	lastWatchChance      *int
-	lastWatchNotifyAt    time.Time // 上次 watch 推送时间（更新类冷却用）
-	watchActive          bool
-	hasBaseline          bool
+	lastLatestResetID  string
+	lastScheduledID    string
+	lastWatchSignature string
+	lastWatchLevel     string
+	lastWatchChance    *int
+	lastWatchNotifyAt  time.Time // 上次 watch 推送时间（更新类冷却用）
+	watchActive        bool
+	hasBaseline        bool
+
+	// scheduled 事件防抖状态：新状态需连续 scheduledStablePolls 次观察到才推送，
+	// 防止上游 scheduled_reset 出现/消失抖动导致「新预告 ↔ 已移除」刷屏。
+	pendingScheduledID     string // 出现中、尚未确认的新预告 ID
+	pendingScheduledStreak int    // 该 ID 已被连续观察到的次数
+	scheduledAbsentStreak  int    // 预告消失已连续观察到的次数
+	scheduledGoneByExec    bool   // 消失是否伴随重置执行（确认后据此跳过「已移除」推送）
 }
+
+// scheduledStablePolls scheduled 出现/消失需连续观察到的轮数（防抖）。
+const scheduledStablePolls = 2
 
 // NewPoller 创建轮询器。
 func NewPoller(client *Client, notifier Notifier, interval time.Duration, firstRunNotify bool, logger *slog.Logger) *Poller {
@@ -127,6 +137,10 @@ func (p *Poller) handle(ctx context.Context, status *Status) {
 	if !p.hasBaseline {
 		p.hasBaseline = true
 		p.recordBaseline(status)
+		// 首轮基线：预告直接采信（防抖只作用于后续 diff）
+		if s := status.Data.ScheduledReset; s != nil {
+			p.lastScheduledID = s.ID
+		}
 		if p.firstRunNotify {
 			p.sendInitialStatus(ctx, status)
 		}
@@ -138,12 +152,11 @@ func (p *Poller) handle(ctx context.Context, status *Status) {
 }
 
 // recordBaseline 记录当前状态作为下次 diff 基线。
+// 注意：lastScheduledID 不在这里更新——它由 detectAndNotify 在防抖确认后维护，
+// 否则预告消失的第一轮就会把基线清空，防抖失效。
 func (p *Poller) recordBaseline(status *Status) {
 	if status.Data.LatestReset != nil {
 		p.lastLatestResetID = status.Data.LatestReset.ID
-	}
-	if status.Data.ScheduledReset != nil {
-		p.lastScheduledID = status.Data.ScheduledReset.ID
 	}
 	if w := status.Data.ActiveWatch; w != nil {
 		p.lastWatchSignature = watchSignature(w)
@@ -162,25 +175,18 @@ func (p *Poller) recordBaseline(status *Status) {
 func (p *Poller) detectAndNotify(ctx context.Context, status *Status) {
 	d := status.Data
 
+	// 重置刚执行（本轮 latest_reset 变化）——预告随之消失时不再推「已移除」，
+	// 避免同一事件连发「✅ 已重置」+「ℹ️ 已移除」两张卡。
+	resetJustExecuted := d.LatestReset != nil && d.LatestReset.ID != p.lastLatestResetID
+
 	// 1. 新的重置已执行
-	if d.LatestReset != nil && d.LatestReset.ID != p.lastLatestResetID {
-		if p.eventEnabled("reset_executed") {
-			p.notifyResetExecuted(ctx, d.LatestReset, d.ScheduledReset)
-		}
+	if resetJustExecuted && p.eventEnabled("reset_executed") {
+		p.notifyResetExecuted(ctx, d.LatestReset, d.ScheduledReset)
 	}
 
-	// 2. 新的预告（或预告更新）
-	if d.ScheduledReset != nil && d.ScheduledReset.ID != p.lastScheduledID {
-		if p.eventEnabled("scheduled") {
-			p.notifyScheduled(ctx, d.ScheduledReset)
-		}
-	}
-	// 已在基线中的预告被撤回（消失）也提示
-	if d.ScheduledReset == nil && p.lastScheduledID != "" {
-		if p.eventEnabled("scheduled") {
-			p.notifyScheduledCleared(ctx)
-		}
-	}
+	// 2. 预告出现/变更/消失 —— 需连续 scheduledStablePolls 次观察到同样状态才推送
+	//（上游 scheduled_reset 字段抖动时，避免「新预告 ↔ 已移除」反复刷屏）。
+	p.detectScheduled(ctx, d.ScheduledReset, resetJustExecuted)
 
 	// 3. watch 变化
 	if !p.eventEnabled("watch") {
@@ -209,6 +215,53 @@ func (p *Poller) detectAndNotify(ctx context.Context, status *Status) {
 	case w == nil && p.watchActive:
 		// watch 过期
 		p.notifyWatchExpired(ctx)
+	}
+}
+
+// detectScheduled scheduled 事件的防抖检测与推送。
+// cur == nil 视为「消失」，非 nil 且 ID 变化视为「出现/变更」；
+// 新状态需连续 scheduledStablePolls 次轮询观察到才推送。
+func (p *Poller) detectScheduled(ctx context.Context, cur *Scheduled, resetJustExecuted bool) {
+	switch {
+	case cur != nil && cur.ID != p.lastScheduledID:
+		// 出现或变更：进入待确认观察
+		if p.pendingScheduledID != cur.ID {
+			p.pendingScheduledID = cur.ID
+			p.pendingScheduledStreak = 1
+		} else {
+			p.pendingScheduledStreak++
+		}
+		p.scheduledAbsentStreak = 0
+		if p.pendingScheduledStreak >= scheduledStablePolls && p.eventEnabled("scheduled") {
+			p.notifyScheduled(ctx, cur)
+			p.lastScheduledID = cur.ID
+			p.pendingScheduledID = ""
+			p.pendingScheduledStreak = 0
+		}
+	case cur == nil && p.lastScheduledID != "":
+		// 消失：进入待确认观察
+		p.pendingScheduledID = ""
+		p.pendingScheduledStreak = 0
+		if p.scheduledAbsentStreak == 0 {
+			p.scheduledGoneByExec = resetJustExecuted
+		}
+		p.scheduledAbsentStreak++
+		if p.scheduledAbsentStreak >= scheduledStablePolls && p.eventEnabled("scheduled") {
+			if p.scheduledGoneByExec {
+				p.logger.Info("预告随重置执行而消失，重置卡片已覆盖，跳过「已移除」推送")
+			} else {
+				p.notifyScheduledCleared(ctx)
+			}
+			p.lastScheduledID = ""
+			p.scheduledAbsentStreak = 0
+			p.scheduledGoneByExec = false
+		}
+	default:
+		// 状态稳定，清空观察计数
+		p.pendingScheduledID = ""
+		p.pendingScheduledStreak = 0
+		p.scheduledAbsentStreak = 0
+		p.scheduledGoneByExec = false
 	}
 }
 
