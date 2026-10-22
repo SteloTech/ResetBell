@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 # ---- 构建阶段 ----
-FROM golang:1.27-alpine AS builder
+FROM golang:1.27.3-alpine AS builder
 
 WORKDIR /src
 
