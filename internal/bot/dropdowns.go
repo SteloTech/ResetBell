@@ -1,6 +1,6 @@
 package bot
 
-import "tibocheck/internal/feishu"
+import "github.com/SteloTech/ResetBell/internal/feishu"
 
 type choice struct{ label, action string }
 

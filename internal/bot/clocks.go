@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"tibocheck/internal/feishu"
+	"github.com/SteloTech/ResetBell/internal/feishu"
 	"time"
 )
 

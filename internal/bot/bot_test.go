@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"tibocheck/internal/feishu"
+	"github.com/SteloTech/ResetBell/internal/feishu"
 )
 
 type fakeStore struct {

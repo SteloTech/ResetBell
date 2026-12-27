@@ -1,4 +1,4 @@
-// Package config 加载并校验 TiboCheck 配置。
+// Package config 加载并校验 ResetBell 配置。
 //
 // 密钥来源优先级(高→低):
 //  1. 已存在的进程环境变量(shell export 或 docker env_file)
@@ -19,7 +19,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Config TiboCheck 全局配置。
+// Config ResetBell 全局配置。
 type Config struct {
 	Feishu FeishuConfig `yaml:"feishu"`
 	Resets ResetsConfig `yaml:"resets"`

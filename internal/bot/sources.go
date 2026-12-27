@@ -8,7 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"tibocheck/internal/resets"
+	"github.com/SteloTech/ResetBell/internal/resets"
 	"time"
 )
 

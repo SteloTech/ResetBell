@@ -3,7 +3,7 @@ package bot
 import (
 	"context"
 	"testing"
-	"tibocheck/internal/resets"
+	"github.com/SteloTech/ResetBell/internal/resets"
 	"time"
 )
 

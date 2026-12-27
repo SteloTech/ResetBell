@@ -3,7 +3,7 @@ package bot
 import (
 	"fmt"
 	"strings"
-	"tibocheck/internal/feishu"
+	"github.com/SteloTech/ResetBell/internal/feishu"
 	"time"
 )
 

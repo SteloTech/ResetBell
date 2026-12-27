@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
-	"tibocheck/internal/feishu"
+	"github.com/SteloTech/ResetBell/internal/feishu"
 	"time"
 )
 

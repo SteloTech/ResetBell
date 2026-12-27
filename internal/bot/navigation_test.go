@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"tibocheck/internal/feishu"
-	"tibocheck/internal/resets"
+	"github.com/SteloTech/ResetBell/internal/feishu"
+	"github.com/SteloTech/ResetBell/internal/resets"
 	"time"
 )
 

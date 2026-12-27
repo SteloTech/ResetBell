@@ -1,17 +1,17 @@
 //go:build resetstest
 
 // 一次性测试：向已绑定的监控会话发送新版 Codex 重置状态卡片（真实 API 校验渲染）。
-// 运行：go run -tags resetstest ./cmd/resetstest
+// 运行：go run -tags resetstest ./cmd/viewtest/resetstest
 package main
 
 import (
 	"context"
 	"log/slog"
 
-	"tibocheck/internal/bot"
-	"tibocheck/internal/config"
-	"tibocheck/internal/feishu"
-	"tibocheck/internal/store"
+	"github.com/SteloTech/ResetBell/internal/bot"
+	"github.com/SteloTech/ResetBell/internal/config"
+	"github.com/SteloTech/ResetBell/internal/feishu"
+	"github.com/SteloTech/ResetBell/internal/store"
 )
 
 func main() {

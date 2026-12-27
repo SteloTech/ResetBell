@@ -1,4 +1,4 @@
-module tibocheck
+module github.com/SteloTech/ResetBell
 
 go 1.27
 

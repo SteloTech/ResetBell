@@ -9,7 +9,7 @@ import (
 	"net/http"
 
 	"strings"
-	"tibocheck/internal/feishu"
+	"github.com/SteloTech/ResetBell/internal/feishu"
 	"time"
 )
 

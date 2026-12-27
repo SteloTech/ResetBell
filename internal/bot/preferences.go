@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"tibocheck/internal/feishu"
+	"github.com/SteloTech/ResetBell/internal/feishu"
 	"time"
 	_ "time/tzdata"
 )

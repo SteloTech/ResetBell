@@ -1,4 +1,4 @@
-# TiboCheck 配置示例
+# ResetBell 配置示例
 #
 # 使用前复制为 config.yaml 并填入真实值,或通过环境变量注入(${VAR} 在加载时展开)。
 #   cp config.yaml.example config.yaml

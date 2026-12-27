@@ -12,11 +12,11 @@ import (
 	"syscall"
 	"time"
 
-	"tibocheck/internal/bot"
-	"tibocheck/internal/config"
-	"tibocheck/internal/feishu"
-	"tibocheck/internal/resets"
-	"tibocheck/internal/store"
+	"github.com/SteloTech/ResetBell/internal/bot"
+	"github.com/SteloTech/ResetBell/internal/config"
+	"github.com/SteloTech/ResetBell/internal/feishu"
+	"github.com/SteloTech/ResetBell/internal/resets"
+	"github.com/SteloTech/ResetBell/internal/store"
 )
 
 var version = "dev"
@@ -28,7 +28,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Println("tibocheck", version)
+		fmt.Println("resetbell", version)
 		return
 	}
 
@@ -58,7 +58,7 @@ func main() {
 	logger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	slog.SetDefault(logger)
 
-	slog.Info("TiboCheck 启动", "version", version, "config", *configPath)
+	slog.Info("ResetBell 启动", "version", version, "config", *configPath)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -225,5 +225,5 @@ func main() {
 
 	// 给在途请求一点时间
 	time.Sleep(500 * time.Millisecond)
-	slog.Info("TiboCheck 已退出")
+	slog.Info("ResetBell 已退出")
 }

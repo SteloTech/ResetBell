@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"tibocheck/internal/feishu"
+	"github.com/SteloTech/ResetBell/internal/feishu"
 )
 
 type notice struct {

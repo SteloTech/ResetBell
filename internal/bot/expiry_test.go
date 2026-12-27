@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"tibocheck/internal/feishu"
-	"tibocheck/internal/resets"
+	"github.com/SteloTech/ResetBell/internal/feishu"
+	"github.com/SteloTech/ResetBell/internal/resets"
 )
 
 type patchLog struct {

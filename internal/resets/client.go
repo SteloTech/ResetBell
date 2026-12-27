@@ -107,7 +107,7 @@ func (c *Client) GetStatus(ctx context.Context) (*Status, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "TiboCheck/0.1 (reset monitor)")
+	req.Header.Set("User-Agent", "ResetBell/0.1 (reset monitor)")
 	if c.etag != "" {
 		req.Header.Set("If-None-Match", c.etag)
 	}

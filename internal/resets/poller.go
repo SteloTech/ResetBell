@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"tibocheck/internal/feishu"
+	"github.com/SteloTech/ResetBell/internal/feishu"
 )
 
 // Notifier 通知发送接口（解耦 feishu.Client 便于测试）。

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"tibocheck/internal/feishu"
-	"tibocheck/internal/resets"
-	"tibocheck/internal/store"
+	"github.com/SteloTech/ResetBell/internal/feishu"
+	"github.com/SteloTech/ResetBell/internal/resets"
+	"github.com/SteloTech/ResetBell/internal/store"
 	"time"
 )
 

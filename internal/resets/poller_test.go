@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"tibocheck/internal/feishu"
+	"github.com/SteloTech/ResetBell/internal/feishu"
 )
 
 // mockNotifier 收集发送的卡片。
