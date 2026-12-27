@@ -1,8 +1,3 @@
-// TiboCheck — AI 订阅与 Codex 重置监控飞书机器人。
-//
-// M1: codex-resets.com 轮询推送（ETag 条件请求，30s 间隔）。
-// M2: Sub2API 账号追踪（轮询 + 主动探测，归一化窗口模型）。
-// M3: 智能提醒引擎（比例计算 + 冷却去重 + 每日摘要）。
 package main
 
 import (
@@ -13,16 +8,15 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+
 	"syscall"
 	"time"
 
 	"tibocheck/internal/bot"
 	"tibocheck/internal/config"
-	"tibocheck/internal/engine"
 	"tibocheck/internal/feishu"
 	"tibocheck/internal/resets"
 	"tibocheck/internal/store"
-	"tibocheck/internal/sub2api"
 )
 
 var version = "dev"
@@ -30,7 +24,6 @@ var version = "dev"
 func main() {
 	configPath := flag.String("config", "config.yaml", "配置文件路径")
 	rebind := flag.Bool("rebind", false, "清除已绑定的监控群，重新进入绑定模式")
-	digestNow := flag.Bool("digest-now", false, "立即发送一次每日摘要（测试用）")
 	showVersion := flag.Bool("version", false, "打印版本")
 	flag.Parse()
 
@@ -94,22 +87,33 @@ func main() {
 			chatIDSource = "store"
 		}
 	}
-	// 交互机器人（指令 + 菜单）在 tracker 创建后初始化（见下方 botInstance）
+
 	if chatID != "" {
 		feishuClient.SetChatID(chatID)
 		slog.Info("监控群已就绪", "chat_id", chatID, "source", chatIDSource)
 	}
 
-	// 交互机器人（指令 + 菜单）——在 tracker 创建后初始化
-	var botInstance *bot.Bot
-
+	botInstance := bot.New(feishuClient, st)
+	botInstance.MigrateClocks(chatID)
+	botInstance.Window = 30 * time.Second
 	// 长连接监听（消息指令 + 卡片按钮回调）。
 	// 未绑定时首条消息触发绑定；已绑定时处理菜单指令。
 	if !cfg.Feishu.DryRun {
 		listener := feishu.NewBindListener(cfg.Feishu.AppID, cfg.Feishu.AppSecret, logger)
 		go func() {
 			err := listener.Start(ctx,
-				func(chatID, chatType, text string) error {
+				func(chat string) error { return botInstance.Welcome(ctx, chat) },
+				func(user, key, id string) error {
+					card := botInstance.NativeMenu(key, user)
+					if card == nil {
+						return nil
+					}
+					if id != "" {
+						card.DeliveryKey = "menu:" + id
+					}
+					return feishuClient.ReplyMenu(ctx, card, user)
+				},
+				func(chatID, chatType, text, msgID string) error {
 					if feishuClient.ChatID() == "" {
 						// 绑定流程
 						if feishuClient.BindChatIDOnce(chatID) {
@@ -118,25 +122,20 @@ func main() {
 							}
 							slog.Info("🎉 监控会话绑定成功", "chat_id", chatID, "chat_type", chatType)
 							// 绑定成功直接发菜单卡片
-							if botInstance != nil {
-								if err := feishuClient.SendCard(context.Background(), botInstance.MenuCard()); err != nil {
-									slog.Warn("发送菜单卡片失败", "err", err)
-								}
+							if err := feishuClient.SendCard(context.Background(), botInstance.MenuCard()); err != nil {
+								slog.Warn("发送菜单卡片失败", "err", err)
 							}
 						}
 						return nil
 					}
-					// 指令处理
-					if botInstance != nil {
-						return botInstance.HandleMessage(context.Background(), chatID, chatType, text)
-					}
-					return nil
+					return botInstance.HandleMessage(ctx, chatID, chatType, text, msgID)
 				},
-				func(value map[string]any, messageID string) (string, *feishu.Card) {
-					if botInstance == nil {
-						return "", nil
+				func(value map[string]any, messageID, chatID, zone string) (string, *feishu.Card) {
+
+					if chatID != "" && chatID == feishuClient.ChatID() {
+						botInstance.RememberPreviewZone(zone)
 					}
-					return botInstance.HandleCardAction(value, messageID)
+					return botInstance.Navigate(chatID, messageID, value, zone)
 				},
 			)
 			if err != nil {
@@ -148,156 +147,19 @@ func main() {
 	// 各模块 goroutine
 	errCh := make(chan error, 4)
 
-	// M3: 提醒引擎（需要先建，tracker 的回调要用）
-	var eng *engine.Engine
-	var tracker *sub2api.Tracker
-
-	if cfg.Sub2API.Enabled {
-		s2aClient := sub2api.NewClient(cfg.Sub2API.BaseURL, cfg.Sub2API.AdminToken)
-
-		// token 失效告警卡片
-		onTokenBad := func() {
-			card := feishu.NewCard("🔑 Sub2API Token 失效", "red")
-			card.Markdown("TiboCheck 的 Sub2API admin token 已过期（有效期 24h）。\n\n请更新 `config.yaml` 中的 `sub2api.admin_token` 并重启。")
-			card.Note("TiboCheck · 配置告警")
-			if err := feishuClient.SendCard(context.Background(), card); err != nil {
-				slog.Error("发送 token 告警失败", "err", err)
-			}
-		}
-
-		probeEnabled := cfg.Sub2API.Probe.Enabled
-		trackerCfg := sub2api.TrackerConfig{
-			Interval:   cfg.Sub2API.Interval,
-			OnTokenBad: onTokenBad,
-		}
-		if probeEnabled {
-			trackerCfg.ProbeInterval = cfg.Sub2API.Probe.Interval
-			trackerCfg.StaleAfter = cfg.Sub2API.Probe.Stale
-			trackerCfg.ProbeMinGap = cfg.Sub2API.Probe.MinGap
-		} else {
-			// 探测关闭：兜底间隔设为极大值，仅保留被动快照
-			trackerCfg.ProbeInterval = 365 * 24 * time.Hour
-			trackerCfg.StaleAfter = 365 * 24 * time.Hour
-			trackerCfg.ProbeMinGap = 365 * 24 * time.Hour
-		}
-		tracker = sub2api.NewTracker(s2aClient, trackerCfg, logger)
-	}
-
-	// 交互机器人就绪（tracker/engine 均已创建）
-	botInstance = bot.New(feishuClient, tracker, st, logger, version)
-	botInstance.SetSettings(bot.PushSettings{
-		Digest: config.ToggleOn(cfg.Engine.DigestEnabled),
-		Rules: map[string]bool{
-			"good_time":      config.ToggleOn(cfg.Engine.Rules.GoodTime),
-			"burn_fast":      config.ToggleOn(cfg.Engine.Rules.BurnFast),
-			"weekly_warn":    config.ToggleOn(cfg.Engine.Rules.WeeklyWarn),
-			"weekly_urgent":  config.ToggleOn(cfg.Engine.Rules.WeeklyUrgent),
-			"window_burn":    config.ToggleOn(cfg.Engine.Rules.WindowBurn),
-			"credits_expire": config.ToggleOn(cfg.Engine.Rules.CreditsExpire),
-			"anomaly":        config.ToggleOn(cfg.Engine.Rules.Anomaly),
-		},
-		Windows: map[string]bool{
-			"5h":      config.ToggleOn(cfg.Engine.Windows.FiveHour),
-			"weekly":  config.ToggleOn(cfg.Engine.Windows.Weekly),
-			"monthly": config.ToggleOn(cfg.Engine.Windows.Monthly),
-		},
-		Resets: map[string]bool{
-			"reset_executed": config.ToggleOn(cfg.Resets.Events.ResetExecuted),
-			"scheduled":      config.ToggleOn(cfg.Resets.Events.Scheduled),
-			"watch":          config.ToggleOn(cfg.Resets.Events.Watch),
-		},
-	})
-
-	if cfg.Engine.Enabled && tracker != nil {
-		rules := engine.DefaultRules()
-		if cfg.Engine.WeeklyWarn != nil {
-			rules.WeeklyWarn = *cfg.Engine.WeeklyWarn
-		}
-		if cfg.Engine.WeeklyUrgent != nil {
-			rules.WeeklyUrgent = *cfg.Engine.WeeklyUrgent
-		}
-		if cfg.Engine.LowUseGap != nil {
-			rules.LowUseGap = *cfg.Engine.LowUseGap
-		}
-		if cfg.Engine.BurnFastGap != nil {
-			rules.BurnFastGap = *cfg.Engine.BurnFastGap
-		}
-		rules.DisabledRules = disabledRulesFromConfig(&cfg.Engine)
-		rules.DisabledWindows = disabledWindowsFromConfig(&cfg.Engine)
-		if n := len(rules.DisabledRules); n > 0 {
-			names := make([]string, 0, n)
-			for k := range rules.DisabledRules {
-				names = append(names, k)
-			}
-			slog.Info("部分提醒规则已关闭", "rules", names)
-		}
-		if n := len(rules.DisabledWindows); n > 0 {
-			kinds := make([]string, 0, n)
-			for k := range rules.DisabledWindows {
-				kinds = append(kinds, string(k))
-			}
-			slog.Info("部分窗口类型的比例提醒已关闭", "windows", kinds)
-		}
-		eng = engine.New(rules, st, feishuClient, tracker, logger)
-	}
-
-	// M2: sub2api 追踪 → M3: 引擎评估
-	var digest *engine.Digest
-	if eng != nil && config.ToggleOn(cfg.Engine.DigestEnabled) {
-		digestAtParsed, _ := time.Parse("15:04", cfg.Engine.DailyDigestAt)
-		digest = engine.NewDigest(eng, feishuClient, st, digestAtParsed)
-	} else if eng != nil {
-		slog.Info("每日摘要推送已关闭")
-	}
-
-	if tracker != nil {
-		// -digest-now：捕获首个快照发完摘要即退出
-		firstSnap := make(chan *sub2api.Snapshot, 1)
-
-		go func() {
-			err := tracker.Run(ctx, func(snap *sub2api.Snapshot) {
-				if eng != nil {
-					eng.RecordUsage(snap)
-					alerts := eng.Evaluate(ctx, snap)
-					eng.Dispatch(ctx, alerts)
-				}
-				slog.Debug("sub2api 快照已更新", "accounts", len(snap.Accounts))
-				select {
-				case firstSnap <- snap:
-				default:
-				}
-			})
-			if err != nil {
-				errCh <- fmt.Errorf("sub2api tracker: %w", err)
-			}
-		}()
-
-		if *digestNow && digest != nil {
-			go func() {
-				select {
-				case snap := <-firstSnap:
-					digest.SendNow(ctx, snap)
-				case <-time.After(60 * time.Second):
-					slog.Error("等待快照超时（检查 Sub2API token）")
-				}
-				stop()
-			}()
-		}
-	} else {
-		slog.Info("sub2api 追踪未启用")
-	}
-
-	// M3: 每日摘要定时任务
-	if digest != nil && tracker != nil {
-		go func() {
-			if err := digest.Run(ctx, tracker.Latest); err != nil {
-				errCh <- fmt.Errorf("digest: %w", err)
-			}
-		}()
-	}
-
 	// M1: resets 轮询
 	if cfg.Resets.Enabled {
+		botInstance.Scheduled = config.ToggleOn(cfg.Resets.Events.Scheduled)
+		botInstance.Executed = cfg.Resets.Events.ResetExecuted != nil && *cfg.Resets.Events.ResetExecuted
+		if !cfg.Feishu.DryRun {
+			go botInstance.RunExtras(ctx)
+			go feishuClient.SyncIcons(ctx, st)
+			go botInstance.RunClocks(ctx, feishuClient)
+		}
+		go botInstance.MonitorUpcoming(ctx, config.ToggleOn(cfg.Resets.Antigravity))
+		botInstance.Monitor(ctx, "codex", true)
+		botInstance.Monitor(ctx, "claude", config.ToggleOn(cfg.Resets.Claude))
+		botInstance.Monitor(ctx, "antigravity", config.ToggleOn(cfg.Resets.Antigravity))
 		resetsClient := resets.NewClient(cfg.Resets.BaseURL)
 		// 首启卡片去重：每天最多一张（避免反复重启时重复推送）
 		firstRunNotify := cfg.Resets.FirstRunNotify
@@ -310,8 +172,10 @@ func main() {
 				_ = st.SetKV("resets_startup_notify", today)
 			}
 		}
-		poller := resets.NewPoller(resetsClient, feishuClient, cfg.Resets.PollInterval, firstRunNotify, logger)
-		poller.OnStatus(botInstance.SaveResetsStatus)
+		poller := resets.NewPoller(resetsClient, botInstance, cfg.Resets.PollInterval, firstRunNotify, logger)
+
+		poller.OnCheck = botInstance.CodexHealth
+		poller.OnStatus(func(s *resets.Status) { botInstance.SaveResetsStatus(s); botInstance.RecordCodex(ctx, s) })
 		// 从持久化状态恢复 diff 基线：重启后不会把已通知过的事件再推一遍
 		if raw, ok, _ := st.GetKV("resets_status"); ok && raw != "" {
 			var saved resets.Status
@@ -340,6 +204,7 @@ func main() {
 			}
 			slog.Info("部分重置事件推送已关闭", "events", names)
 		}
+		resetsDisabled["reset_executed"] = !botInstance.Executed
 		poller.SetEnabledEvents(resetsDisabled)
 		go func() {
 			if err := poller.Run(ctx); err != nil {
@@ -361,38 +226,4 @@ func main() {
 	// 给在途请求一点时间
 	time.Sleep(500 * time.Millisecond)
 	slog.Info("TiboCheck 已退出")
-}
-
-// disabledRulesFromConfig 把配置里的规则开关翻成关闭表（nil/true = 开启，不入表）。
-func disabledRulesFromConfig(cfg *config.EngineConfig) map[string]bool {
-	disabled := map[string]bool{}
-	for name, on := range map[string]*bool{
-		"good_time":      cfg.Rules.GoodTime,
-		"burn_fast":      cfg.Rules.BurnFast,
-		"weekly_warn":    cfg.Rules.WeeklyWarn,
-		"weekly_urgent":  cfg.Rules.WeeklyUrgent,
-		"window_burn":    cfg.Rules.WindowBurn,
-		"credits_expire": cfg.Rules.CreditsExpire,
-		"anomaly":        cfg.Rules.Anomaly,
-	} {
-		if !config.ToggleOn(on) {
-			disabled[name] = true
-		}
-	}
-	return disabled
-}
-
-// disabledWindowsFromConfig 把配置里的窗口开关翻成关闭表。
-func disabledWindowsFromConfig(cfg *config.EngineConfig) map[sub2api.WindowKind]bool {
-	disabled := map[sub2api.WindowKind]bool{}
-	for kind, on := range map[sub2api.WindowKind]*bool{
-		sub2api.Window5h:      cfg.Windows.FiveHour,
-		sub2api.WindowWeekly:  cfg.Windows.Weekly,
-		sub2api.WindowMonthly: cfg.Windows.Monthly,
-	} {
-		if !config.ToggleOn(on) {
-			disabled[kind] = true
-		}
-	}
-	return disabled
 }

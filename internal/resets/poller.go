@@ -16,8 +16,14 @@ type Notifier interface {
 	SendCard(ctx context.Context, card *feishu.Card) error
 }
 
-// Poller codex-resets 状态轮询器。
+// KV persists bot state and delivery checkpoints.
+type KV interface {
+	GetKV(string) (string, bool, error)
+	SetKV(string, string) error
+}
+
 type Poller struct {
+	OnCheck        func(error)
 	client         *Client
 	notifier       Notifier
 	interval       time.Duration
@@ -129,6 +135,13 @@ func (p *Poller) Run(ctx context.Context) error {
 // pollWithBackoff 轮询一次，返回需要退避的时长（0 表示无需退避）。
 func (p *Poller) pollWithBackoff(ctx context.Context) time.Duration {
 	err := p.poll(ctx)
+	if p.OnCheck != nil {
+		if errors.Is(err, ErrNotModified) {
+			p.OnCheck(nil)
+		} else {
+			p.OnCheck(err)
+		}
+	}
 	if err == nil {
 		return 0
 	}
@@ -364,8 +377,9 @@ func (p *Poller) notifyResetExecuted(ctx context.Context, r *Reset, sched *Sched
 		p.logger.Debug("重置事件在去重窗口内，跳过推送", "id", r.ID)
 		return
 	}
-	card := feishu.NewCard("✅ Codex 额度已重置", "green")
+	card := feishu.NewCard("✅ Codex 额度已重置", "green").WithPreview()
 	sub := resetTypeLabel(r.ResetType)
+	card.DeliveryKey = "reset:" + PostID(r.Source.URL, r.ID)
 	card.Subtitle(sub)
 
 	card.Markdown(fmt.Sprintf("**公告时间**：%s\n%s\n%s",
@@ -380,13 +394,14 @@ func (p *Poller) notifyResetExecuted(ctx context.Context, r *Reset, sched *Sched
 }
 
 // notifyScheduled 新预告。同一预告 ID 在去重窗口内只推一次
-//（撤回后重新出现、重启后恢复基线等场景不重复推送）。
+// （撤回后重新出现、重启后恢复基线等场景不重复推送）。
 func (p *Poller) notifyScheduled(ctx context.Context, s *Scheduled) {
 	if p.recentlyNotified("sched:" + s.ID) {
 		p.logger.Debug("预告在去重窗口内，跳过推送", "id", s.ID)
 		return
 	}
 	card := feishu.NewCard("📢 Codex 重置预告", "orange")
+	card.DeliveryKey = "sched:" + PostID(s.Source.URL, s.ID)
 	card.Subtitle(resetTypeLabel(s.ResetType))
 
 	md := fmt.Sprintf("**预告时间**：%s\n", fmtTimeZH(s.AnnouncedAt))

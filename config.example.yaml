@@ -1,53 +1,30 @@
 # TiboCheck 配置示例
-# 复制为 config.yaml 后填写
+#
+# 使用前复制为 config.yaml 并填入真实值,或通过环境变量注入(${VAR} 在加载时展开)。
+#   cp config.yaml.example config.yaml
+# 真实密钥请走环境变量(.env 或 docker env_file),不要把 config.yaml 提交到仓库。
 
 feishu:
-  app_id: "cli_xxx"
-  app_secret: "xxx"
-  chat_id: "oc_xxx"          # 监控群 chat_id（机器人拉进群后获取）
-  dry_run: false             # true 时只打印卡片 JSON 不实际发送
+  app_id: "${FEISHU_APP_ID}"
+  app_secret: "${FEISHU_APP_SECRET}"
+  chat_id: ""                # 留空进入绑定模式:私聊/群里发消息自动绑定并持久化
+  dry_run: false
 
 resets:
   enabled: true
   base_url: "https://codex-resets.com"
-  poll_interval: 30s         # 轮询间隔，配合 ETag/304 成本极低
+  poll_interval: 30s
   first_run_notify: false
-  events:                    # 默认只推「预告发布 + 已重置」；watch 日志级记录不推送
-    reset_executed: true     # ✅ 新重置已执行
-    scheduled: true          # ⏳ 预告发布（消失/撤回不再推送）
-    watch: false             # 👀 活跃观察
+  events:                        # 事件级推送开关(删掉某行或设 false 即关闭)
+    reset_executed: false         # ✅ 新重置已执行
+    scheduled: true              # ⏳ 预告发布(消失/撤回不再推送)
+    watch: false                 # 👀 活跃观察(出现/升级/解除)
 
-sub2api:
-  enabled: true
-  base_url: "https://cli-o.lynn6.top"
-  admin_token: "eyJ..."      # admin JWT（24h 有效，过期会推送告警提醒更换）
-  poll_interval: 2m          # 账号快照轮询间隔
-  probe:
-    enabled: true
-    interval: 20m            # 周期兜底：全部账号主动探测一遍
-    stale_after: 30m         # 快照超过此时长 → 补探测
-    min_gap: 5m              # 单账号探测最小间隔（保护上游）
-
-engine:
-  enabled: true
-  daily_digest_at: "09:00"   # 每日摘要时间（北京时间）
-  digest_enabled: false      # 默认关，设 true 恢复
-  rules:                     # 默认推 🟢 该用了 / 🏦 Bank 临期 / ⚠️ 账号异常
-    good_time: true
-    credits_expire: true
-    anomaly: true
-    burn_fast: false
-    weekly_warn: false
-    weekly_urgent: false
-    window_burn: false
-  # 以下阈值均有默认值，按需覆盖
-  # weekly_warn: 80           # 周预算告警阈值 %
-  # weekly_urgent: 95         # 周预算告急阈值 %
-  # low_use_gap: 30           # "该用了"：用量落后时间进度的百分点
-  # burn_fast_gap: 20         # "烧太快"：用量超前时间进度的百分点
+  claude: true
+  antigravity: true
 
 store:
-  path: "tibocheck.db"       # SQLite（冷却记录/用量历史）
+  path: "data/tibocheck.db"      # SQLite 数据文件(docker 下落 ./data 卷)
 
 log:
-  level: "info"              # debug | info | warn | error
+  level: "info"                  # debug / info / warn / error

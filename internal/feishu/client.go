@@ -3,11 +3,14 @@ package feishu
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 )
@@ -21,6 +24,7 @@ const (
 // Client 飞书自建应用客户端。
 // M1 直接走 REST：tenant_access_token 自动刷新 + im/v1 消息发送。
 type Client struct {
+	iconKeys  sync.Map
 	appID     string
 	appSecret string
 	dryRun    bool
@@ -48,6 +52,21 @@ func NewClient(appID, appSecret, chatID string, dryRun bool, logger *slog.Logger
 
 // SendCard 向监控群发送一张卡片。
 func (c *Client) SendCard(ctx context.Context, card *Card) error {
+	return c.sendTo(ctx, card, c.ChatID(), "chat_id")
+}
+func (c *Client) ReplyChat(ctx context.Context, card *Card, chatID string) error {
+	if chatID == "" {
+		return fmt.Errorf("missing reply chat")
+	}
+	return c.sendTo(ctx, card, chatID, "chat_id")
+}
+func (c *Client) ReplyMenu(ctx context.Context, card *Card, openID string) error {
+	if !strings.HasPrefix(openID, "ou_") {
+		return fmt.Errorf("invalid menu operator")
+	}
+	return c.sendTo(ctx, card, openID, "open_id")
+}
+func (c *Client) sendTo(ctx context.Context, card *Card, chatID, kind string) error {
 	content, err := card.JSON()
 	if err != nil {
 		return err
@@ -58,7 +77,6 @@ func (c *Client) SendCard(ctx context.Context, card *Card) error {
 		return nil
 	}
 
-	chatID := c.ChatID()
 	if chatID == "" {
 		// 尚未绑定监控群，静默跳过（绑定前的事件不补发）
 		c.logger.Debug("chat_id 未绑定，跳过发送", "title", card.Header.Title.Content)
@@ -75,12 +93,15 @@ func (c *Client) SendCard(ctx context.Context, card *Card) error {
 		"msg_type":   msgTypeInteractive,
 		"content":    content,
 	}
+	if card.DeliveryKey != "" {
+		payload["uuid"] = fmt.Sprintf("%x", sha256.Sum256([]byte(chatID+"|"+card.DeliveryKey)))[:40]
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("marshal message: %w", err)
 	}
 
-	url := feishuOpenBase + "/im/v1/messages?receive_id_type=chat_id"
+	url := feishuOpenBase + "/im/v1/messages?receive_id_type=" + kind
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -100,6 +121,10 @@ func (c *Client) SendCard(ctx context.Context, card *Card) error {
 	}
 
 	var envelope struct {
+		Data struct {
+			ID   string `json:"message_id"`
+			Chat string `json:"chat_id"`
+		} `json:"data"`
 		Code int    `json:"code"`
 		Msg  string `json:"msg"`
 	}
@@ -115,16 +140,26 @@ func (c *Client) SendCard(ctx context.Context, card *Card) error {
 				return fmt.Errorf("refresh token: %w", err)
 			}
 			req.Header.Set("Authorization", "Bearer "+token)
-			return c.retrySend(ctx, req)
+			req.Body, err = req.GetBody()
+			if err != nil {
+				return err
+			}
+			return c.retrySend(ctx, req, card, chatID)
 		}
 		return fmt.Errorf("send message: code=%d msg=%s", envelope.Code, envelope.Msg)
 	}
 
+	if card.OnSent != nil {
+		if envelope.Data.Chat != "" {
+			chatID = envelope.Data.Chat
+		}
+		card.OnSent(chatID, envelope.Data.ID)
+	}
 	c.logger.Debug("卡片已发送")
 	return nil
 }
 
-func (c *Client) retrySend(ctx context.Context, req *http.Request) error {
+func (c *Client) retrySend(ctx context.Context, req *http.Request, card *Card, chatID string) error {
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("send message: %w", err)
@@ -132,6 +167,10 @@ func (c *Client) retrySend(ctx context.Context, req *http.Request) error {
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var envelope struct {
+		Data struct {
+			ID   string `json:"message_id"`
+			Chat string `json:"chat_id"`
+		} `json:"data"`
 		Code int    `json:"code"`
 		Msg  string `json:"msg"`
 	}
@@ -140,6 +179,12 @@ func (c *Client) retrySend(ctx context.Context, req *http.Request) error {
 	}
 	if envelope.Code != 0 {
 		return fmt.Errorf("send message: code=%d msg=%s", envelope.Code, envelope.Msg)
+	}
+	if card.OnSent != nil {
+		if envelope.Data.Chat != "" {
+			chatID = envelope.Data.Chat
+		}
+		card.OnSent(chatID, envelope.Data.ID)
 	}
 	return nil
 }
@@ -237,4 +282,38 @@ func (c *Client) getToken(ctx context.Context) (string, error) {
 	c.tokenExpire = time.Now().Add(time.Duration(tokenResp.Expire) * time.Second)
 	c.logger.Debug("tenant_access_token 已刷新", "expire_at", c.tokenExpire.Format(time.RFC3339))
 	return c.accessToken, nil
+}
+
+func (c *Client) UpdateCard(ctx context.Context, id string, card *Card) error {
+	content, err := card.JSON()
+	if err != nil {
+		return err
+	}
+	token, err := c.getToken(ctx)
+	if err != nil {
+		return err
+	}
+	data, _ := json.Marshal(map[string]string{"content": content})
+	req, err := http.NewRequestWithContext(ctx, "PATCH", feishuOpenBase+"/im/v1/messages/"+url.PathEscape(id), bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var result struct {
+		Code int
+		Msg  string
+	}
+	if err = json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return err
+	}
+	if result.Code != 0 || resp.StatusCode != 200 {
+		return fmt.Errorf("update card: HTTP %d code=%d %s", resp.StatusCode, result.Code, result.Msg)
+	}
+	return nil
 }

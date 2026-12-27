@@ -6,10 +6,11 @@ import (
 	"log/slog"
 	"strings"
 
-	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
+	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
 
+	app "github.com/larksuite/oapi-sdk-go/v3/service/application/v6"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 )
 
@@ -26,15 +27,31 @@ func NewBindListener(appID, appSecret string, logger *slog.Logger) *BindListener
 }
 
 // Start 启动长连接并监听，阻塞直到 ctx 取消。
-// onMessage：收到消息事件（chatID, chatType, text）。
+// onMessage：收到消息事件（chatID, chatType, text, msgID）。
 // onCardAction：收到卡片按钮回调（action value, messageID）；返回 (toast, newCard)：
 // newCard 非空则原地更新被点击的卡片。
 func (l *BindListener) Start(
 	ctx context.Context,
-	onMessage func(chatID, chatType, text string) error,
-	onCardAction func(value map[string]any, messageID string) (string, *Card),
+	onWelcome func(string) error,
+	onMenu func(string, string, string) error,
+	onMessage func(chatID, chatType, text, msgID string) error,
+	onCardAction func(value map[string]any, messageID, chatID, zone string) (string, *Card),
 ) error {
 	handler := dispatcher.NewEventDispatcher("", "").
+		OnP1P2PChatCreatedV1(func(_ context.Context, e *larkim.P1P2PChatCreatedV1) error {
+			if e.Event == nil || e.Event.Operator == nil || e.Event.User == nil || e.Event.Operator.OpenId == "" || e.Event.Operator.OpenId != e.Event.User.OpenId {
+				return nil
+			}
+			return onWelcome(e.Event.ChatID)
+		}).
+		OnP2BotMenuV6(func(_ context.Context, e *app.P2BotMenuV6) error {
+			if e.Event == nil || e.Event.Operator == nil || e.Event.Operator.OperatorId == nil || e.EventV2Base == nil || e.EventV2Base.Header == nil {
+				return nil
+			}
+			key := deref(e.Event.EventKey)
+			l.logger.Info("单聊菜单点击", "key", key)
+			return onMenu(deref(e.Event.Operator.OperatorId.OpenId), key, e.EventV2Base.Header.EventID)
+		}).
 		OnP2MessageReceiveV1(func(_ context.Context, event *larkim.P2MessageReceiveV1) error {
 			if event.Event == nil || event.Event.Message == nil {
 				return nil
@@ -42,21 +59,44 @@ func (l *BindListener) Start(
 			msg := event.Event.Message
 			chatID, chatType := deref(msg.ChatId), deref(msg.ChatType)
 			text := extractText(msg.Content, deref(msg.MessageType))
-			l.logger.Debug("收到飞书消息", "chat_id", chatID, "chat_type", chatType, "text", text)
-			return onMessage(chatID, chatType, text)
+			l.logger.Debug("收到飞书消息", "chat_id", chatID, "chat_type", chatType)
+			return onMessage(chatID, chatType, text, deref(msg.MessageId))
 		}).
 		OnP2CardActionTrigger(func(_ context.Context, event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
 			if event.Event == nil || event.Event.Action == nil {
 				return nil, nil
 			}
-			value := event.Event.Action.Value
-			msgID := ""
+			action := event.Event.Action
+			value := action.Value
+			if action.Tag == "date_picker" && (action.Name == "reset_day" || value["action"] == "reset_day") {
+				value = map[string]any{"action": "reset_day", "date": action.Option, "zone": action.Timezone}
+			}
+			if action.Tag == "select_static" {
+				name := action.Name
+				if name == "" {
+					name, _ = value["action"].(string)
+				}
+				selected := action.Option
+				switch name {
+				case "history_menu":
+					selected = "history_" + selected
+				case "analysis_menu", "more_menu", "view_menu", "platform_menu", "lead_menu", "quiet_menu":
+				default:
+					return nil, nil
+				}
+				value = map[string]any{"action": selected, "zone": action.Timezone, "date": value["date"]}
+			}
+			msgID, chatID := "", ""
 			if event.Event.Context != nil {
 				msgID = event.Event.Context.OpenMessageID
+				chatID = event.Event.Context.OpenChatID
 			}
 			l.logger.Debug("收到卡片回调", "value", value, "message_id", msgID)
 
-			toast, newCard := onCardAction(value, msgID)
+			toast, newCard := onCardAction(value, msgID, chatID, action.Timezone)
+			if newCard == nil && toast != "" {
+				return &callback.CardActionTriggerResponse{Toast: &callback.Toast{Type: "warning", Content: toast}}, nil
+			}
 			if newCard == nil {
 				return nil, nil
 			}
@@ -104,15 +144,15 @@ func extractText(content *string, msgType string) string {
 	if msgType != "text" {
 		return ""
 	}
-	// content: {"text":"..."}（可能带 @机器人 前缀）
-	s := *content
-	if i := strings.Index(s, "\"text\":\""); i >= 0 {
-		rest := s[i+len("\"text\":\""):]
-		if j := strings.Index(rest, "\""); j >= 0 {
-			return strings.TrimSpace(rest[:j])
-		}
+	var msg struct{ Text string }
+	if json.Unmarshal([]byte(*content), &msg) != nil {
+		return ""
 	}
-	return ""
+	text := strings.TrimSpace(msg.Text)
+	if strings.HasPrefix(text, "@_user_") {
+		_, text, _ = strings.Cut(text, " ")
+	}
+	return strings.TrimSpace(text)
 }
 
 func deref(s *string) string {

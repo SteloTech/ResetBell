@@ -36,9 +36,7 @@ func TestLoadWithEnvPlaceholders(t *testing.T) {
 feishu:
   app_id: "${TIBO_APP_ID}"
   app_secret: "${TIBO_APP_SECRET}"
-sub2api:
-  enabled: true
-  admin_token: "admin-test"
+  chat_id: "admin-test"
 store:
   path: "data/tibocheck.db"
 `)
@@ -63,9 +61,7 @@ func TestLoadDotEnvInjection(t *testing.T) {
 feishu:
   app_id: "${TIBO_DOTENV_A}"
   app_secret: "${TIBO_DOTENV_B}"
-sub2api:
-  enabled: true
-  admin_token: "${TIBO_DOTENV_C}"
+  chat_id: "${TIBO_DOTENV_C}"
 store:
   path: "data/tibocheck.db"
 `
@@ -92,8 +88,8 @@ store:
 	if cfg.Feishu.AppSecret != "quoted" {
 		t.Fatalf("引号未剥离 B: %q", cfg.Feishu.AppSecret)
 	}
-	if cfg.Sub2API.AdminToken != "third" {
-		t.Fatalf(".env 未注入 C: %q", cfg.Sub2API.AdminToken)
+	if cfg.Feishu.ChatID != "third" {
+		t.Fatalf(".env 未注入 C: %q", cfg.Feishu.ChatID)
 	}
 }
 

@@ -10,3 +10,7 @@ config.dryrun.yaml
 *.db-wal
 *.sqlite
 dist/
+
+/resetbell
+/resetbell.exe
+*.db-journal

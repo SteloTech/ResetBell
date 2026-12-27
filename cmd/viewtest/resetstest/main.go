@@ -34,7 +34,7 @@ func main() {
 	}
 
 	// bot 只需要 store（resets 状态从 KV 读取），tracker 传 nil
-	b := bot.New(client, nil, st, logger, "test")
+	b := bot.New(client, st)
 	card := b.ResetsView()
 	if err := client.SendCard(context.Background(), card); err != nil {
 		panic(err)

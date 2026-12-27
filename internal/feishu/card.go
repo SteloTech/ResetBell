@@ -13,38 +13,52 @@ import (
 
 // Card 飞书卡片 2.0 顶层结构。
 type Card struct {
-	Schema  string      `json:"schema"`
-	Config  CardConfig  `json:"config"`
-	Header  *CardHeader `json:"header,omitempty"`
-	Body    CardBody    `json:"body"`
+	Navigation  bool                 `json:"-"`
+	OnSent      func(string, string) `json:"-"`
+	DeliveryKey string               `json:"-"`
+	Schema      string               `json:"schema"`
+	Config      CardConfig           `json:"config"`
+	Header      *CardHeader          `json:"header,omitempty"`
+	Body        CardBody             `json:"body"`
 }
 
 // CardConfig 卡片行为配置。
+type CardSummary struct {
+	Content string `json:"content"`
+}
+
+func (c *Card) WithPreview() *Card {
+	c.Config.Summary = &CardSummary{Content: c.Header.Title.Content}
+	return c
+}
+
 type CardConfig struct {
-	UpdateMulti bool `json:"update_multi"`
+	Summary     *CardSummary `json:"summary,omitempty"`
+	UpdateMulti bool         `json:"update_multi"`
 }
 
 // CardHeader 卡片头。
 type CardHeader struct {
-	Title       CardText      `json:"title"`
-	Subtitle    *CardText     `json:"subtitle,omitempty"`
-	Template    string        `json:"template,omitempty"` // blue|turquoise|green|yellow|orange|red|carmine|violet|purple|indigo|grey
+	Title       CardText        `json:"title"`
+	Subtitle    *CardText       `json:"subtitle,omitempty"`
+	Template    string          `json:"template,omitempty"` // blue|turquoise|green|yellow|orange|red|carmine|violet|purple|indigo|grey
 	TextTagList []HeaderTextTag `json:"text_tag_list,omitempty"`
 	Icon        *CardHeaderIcon `json:"icon,omitempty"`
 }
 
 // HeaderTextTag 标题后缀标签。
 type HeaderTextTag struct {
-	Tag    string      `json:"tag"` // text_tag
-	Text   CardText    `json:"text"`
-	Color  string      `json:"color"`
+	Tag   string   `json:"tag"` // text_tag
+	Text  CardText `json:"text"`
+	Color string   `json:"color"`
 }
 
 // CardHeaderIcon 标题前缀图标。
 type CardHeaderIcon struct {
 	Tag    string `json:"tag"` // standard_icon
-	Token  string `json:"token"`
-	Color  string `json:"color"`
+	ImgKey string `json:"img_key,omitempty"`
+	Token  string `json:"token,omitempty"`
+	Color  string `json:"color,omitempty"`
 }
 
 // CardBody 卡片主体。
@@ -54,17 +68,25 @@ type CardBody struct {
 
 // CardText 文本内容（plain_text 或 lark_md）。
 type CardText struct {
-	Tag     string `json:"tag"`              // plain_text | lark_md
+	Tag     string `json:"tag"` // plain_text | lark_md
 	Content string `json:"content"`
 }
 
 // CardElement 卡片元素（以 tag 区分）。
+type SelectOption struct {
+	Text  CardText `json:"text"`
+	Value string   `json:"value"`
+}
 type CardElement struct {
-	Tag string `json:"tag"`
+	InitialDate string         `json:"initial_date,omitempty"`
+	Placeholder *CardText      `json:"placeholder,omitempty"`
+	Options     []SelectOption `json:"options,omitempty"`
+	Name        string         `json:"name,omitempty"`
+	Tag         string         `json:"tag"`
 
 	// markdown
-	Content  string `json:"content,omitempty"`
-	TextSize string `json:"text_size,omitempty"` // heading-0..2 | normal | footnote
+	Content   string `json:"content,omitempty"`
+	TextSize  string `json:"text_size,omitempty"`  // heading-0..2 | normal | footnote
 	TextAlign string `json:"text_align,omitempty"` // left|center|right
 
 	// button
@@ -83,29 +105,29 @@ type CardElement struct {
 	ChartSpec   map[string]any `json:"chart_spec,omitempty"`
 
 	// button
-	ButtonType string          `json:"type,omitempty"`    // default|primary|danger|text|primary_text|danger_text|primary_filled|danger_filled|laser
-	ButtonSize string          `json:"size,omitempty"`    // tiny|small|medium|large
-	ButtonWidth string         `json:"width,omitempty"`   // default|fill
-	Icon       *CardHeaderIcon `json:"icon,omitempty"`
-	Behaviors  []ButtonBehavior `json:"behaviors,omitempty"`
+	ButtonType  string           `json:"type,omitempty"`  // default|primary|danger|text|primary_text|danger_text|primary_filled|danger_filled|laser
+	ButtonSize  string           `json:"size,omitempty"`  // tiny|small|medium|large
+	ButtonWidth string           `json:"width,omitempty"` // default|fill
+	Icon        *CardHeaderIcon  `json:"icon,omitempty"`
+	Behaviors   []ButtonBehavior `json:"behaviors,omitempty"`
 }
 
 // ButtonBehavior 按钮交互行为。
 type ButtonBehavior struct {
-	Type  string         `json:"type"` // callback | open_url
-	Value map[string]any `json:"value,omitempty"`
-	DefaultURL string    `json:"default_url,omitempty"`
+	Type       string         `json:"type"` // callback | open_url
+	Value      map[string]any `json:"value,omitempty"`
+	DefaultURL string         `json:"default_url,omitempty"`
 }
 
 // TableColumn 表格列定义。
 type TableColumn struct {
-	Name           string      `json:"name"`           // 列标识
-	DisplayName    string      `json:"display_name"`   // 表头显示名
-	DataType       string      `json:"data_type"`      // text|lark_md|options|number|persons|date|markdown
-	Width          string      `json:"width,omitempty"`
-	HorizontalAlign string     `json:"horizontal_align,omitempty"`
-	Format         *NumberFormat `json:"format,omitempty"`
-	DateFormat     string      `json:"date_format,omitempty"`
+	Name            string        `json:"name"`         // 列标识
+	DisplayName     string        `json:"display_name"` // 表头显示名
+	DataType        string        `json:"data_type"`    // text|lark_md|options|number|persons|date|markdown
+	Width           string        `json:"width,omitempty"`
+	HorizontalAlign string        `json:"horizontal_align,omitempty"`
+	Format          *NumberFormat `json:"format,omitempty"`
+	DateFormat      string        `json:"date_format,omitempty"`
 }
 
 // NumberFormat 数字列格式。
@@ -186,8 +208,8 @@ func (c *Card) HR() *Card {
 // 注意：卡片 JSON 2.0 已不支持 note 元素，改用灰色 lark_md 实现。
 func (c *Card) Note(text string) *Card {
 	c.Body.Elements = append(c.Body.Elements, CardElement{
-		Tag:     "markdown",
-		Content: fmt.Sprintf("<font color='grey'>%s</font>", text),
+		Tag:      "markdown",
+		Content:  fmt.Sprintf("<font color='grey'>%s</font>", text),
 		TextSize: "normal",
 	})
 	return c
@@ -211,7 +233,7 @@ func (c *Card) Table(columns []TableColumn, rows []map[string]any, pageSize int)
 			Lines:      1,
 		},
 		Columns: columns,
-		Rows:         rows,
+		Rows:    rows,
 	})
 	return c
 }
@@ -340,42 +362,42 @@ func FmtRelDuration(d time.Duration) string {
 
 // PlatformDisplay 平台显示名（保持品牌大小写美观）。
 var PlatformDisplay = map[string]string{
-	"openai":   "OpenAI",
+	"openai":    "OpenAI",
 	"anthropic": "Anthropic",
-	"claude":   "Anthropic",
-	"google":   "Google",
-	"gemini":   "Gemini",
-	"kimi":     "Kimi",
-	"moonshot": "Moonshot",
-	"zhipu":    "Zhipu",
-	"glm":      "GLM",
-	"qwen":     "Qwen",
-	"deepseek": "DeepSeek",
-	"minimax":  "MiniMax",
-	"doubao":   "Doubao",
-	"grok":     "Grok",
-	"xai":      "xAI",
-	"mistral":  "Mistral",
+	"claude":    "Anthropic",
+	"google":    "Google",
+	"gemini":    "Gemini",
+	"kimi":      "Kimi",
+	"moonshot":  "Moonshot",
+	"zhipu":     "Zhipu",
+	"glm":       "GLM",
+	"qwen":      "Qwen",
+	"deepseek":  "DeepSeek",
+	"minimax":   "MiniMax",
+	"doubao":    "Doubao",
+	"grok":      "Grok",
+	"xai":       "xAI",
+	"mistral":   "Mistral",
 }
 
 // PlatformTagColor 平台对应的标签颜色。
 var PlatformTagColor = map[string]string{
-	"openai":   "green",
+	"openai":    "green",
 	"anthropic": "orange",
-	"claude":   "orange",
-	"google":   "blue",
-	"gemini":   "blue",
-	"kimi":     "turquoise",
-	"moonshot": "turquoise",
-	"zhipu":    "violet",
-	"glm":      "violet",
-	"qwen":     "purple",
-	"deepseek": "indigo",
-	"minimax":  "carmine",
-	"doubao":   "blue",
-	"grok":     "grey",
-	"xai":      "grey",
-	"mistral":  "wathet",
+	"claude":    "orange",
+	"google":    "blue",
+	"gemini":    "blue",
+	"kimi":      "turquoise",
+	"moonshot":  "turquoise",
+	"zhipu":     "violet",
+	"glm":       "violet",
+	"qwen":      "purple",
+	"deepseek":  "indigo",
+	"minimax":   "carmine",
+	"doubao":    "blue",
+	"grok":      "grey",
+	"xai":       "grey",
+	"mistral":   "wathet",
 }
 
 // DisplayPlatform 返回平台美观显示名（未知平台原样返回）。
@@ -417,4 +439,21 @@ func (c *Card) JSON() (string, error) {
 		return "", fmt.Errorf("marshal card: %w", err)
 	}
 	return string(b), nil
+}
+
+// Countdown renders a minute-resolution clock in three equal-width columns.
+func (c *Card) Countdown(left time.Duration) {
+	total := int((left + time.Minute - 1) / time.Minute)
+	cols := []CardColumn{}
+	for i, n := range []int{total / 1440, total / 60 % 24, total % 60} {
+		digits := fmt.Sprintf("<font color='blue'>**%02d**</font>", n)
+		if left <= 0 {
+			digits = "<font color='grey'>**--**</font>"
+		}
+		cols = append(cols, CardColumn{Tag: "column", Width: "weighted", Weight: 1, Elements: []CardElement{
+			{Tag: "markdown", TextAlign: "center", TextSize: "heading-0", Content: digits},
+			{Tag: "markdown", TextAlign: "center", TextSize: "footnote", Content: []string{"天", "小时", "分钟"}[i]},
+		}})
+	}
+	c.Body.Elements = append(c.Body.Elements, CardElement{Tag: "column_set", Columns: cols})
 }

@@ -16,37 +16,12 @@ resets:
   poll_interval: 30s
   first_run_notify: false
   events:                        # 事件级推送开关(删掉某行或设 false 即关闭)
-    reset_executed: true         # ✅ 新重置已执行
+    reset_executed: false         # ✅ 新重置已执行
     scheduled: true              # ⏳ 预告发布(消失/撤回不再推送)
     watch: false                 # 👀 活跃观察(出现/升级/解除)
 
-sub2api:
-  enabled: true
-  base_url: "https://cli-o.lynn6.top"
-  admin_token: "${SUB2API_ADMIN_TOKEN}"   # admin- 前缀的 API key(x-api-key 头);旧 JWT 亦兼容
-  poll_interval: 2m
-  probe:
-    enabled: true
-    interval: 20m                # 周期兜底:全部账号轮一遍
-    stale_after: 30m             # 快照超过此时间补探测
-    min_gap: 5m                  # 单账号探测最小间隔
-
-engine:
-  enabled: true
-  daily_digest_at: "09:00"
-  digest_enabled: false           # 每日摘要卡片开关(默认只推四类:预告/已重置/该用了/Bank临期)
-  rules:                         # 提醒规则开关(删掉某行或设 false 即关闭)
-    good_time: true              # 🟢 该用了(窗口快重置且用量落后)
-    burn_fast: false             # 🟠 烧太快(用量超前时间进度)
-    weekly_warn: false           # 🟡 用量告警(≥80%)
-    weekly_urgent: false         # 🔴 用量告急(≥95%)
-    window_burn: false           # 📊 单 5h 窗口吃掉过多 7d 预算
-    credits_expire: true         # 🏦 banked credits 临期
-    anomaly: true                # ⚠️ 账号异常 / 限流 / 凭据过期
-  windows:                       # 窗口粒度开关:比例类提醒只对开启的窗口生效
-    "5h": true                    # 只想看 7d 就改成 false
-    weekly: true
-    monthly: true
+  claude: true
+  antigravity: true
 
 store:
   path: "data/tibocheck.db"      # SQLite 数据文件(docker 下落 ./data 卷)
