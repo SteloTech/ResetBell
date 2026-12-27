@@ -9,6 +9,10 @@ on:
       - "internal/feishu/icons/**"
       - "go.mod"
       - "go.sum"
+      - "LICENSE"
+      - "NOTICE"
+      - "THIRD_PARTY_NOTICES.md"
+      - "DEPENDENCIES.txt"
       - "Dockerfile"
       - ".dockerignore"
       - "config.yaml.example"
@@ -24,12 +28,12 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ghcr.io/stelotech/resetbell
+  IMAGE_NAME: ghcr.io/stelotech/resetbell-bot
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    # 私有仓库:需要写 packages 权限才能推 GHCR。
+    # 发布至 GHCR。
     permissions:
       contents: read
       packages: write
@@ -60,6 +64,7 @@ jobs:
             type=semver,pattern=v{{version}}
             type=semver,pattern=v{{major}}.{{minor}}
           labels: |
+            org.opencontainers.image.licenses=AGPL-3.0-only
             org.opencontainers.image.title=ResetBell
             org.opencontainers.image.description=飞书机器人，追踪 Codex、Antigravity 和 Claude 公开的额度重置预告，支持倒计时和个人订阅提醒。
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}

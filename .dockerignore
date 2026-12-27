@@ -10,3 +10,8 @@
 **/.env
 **/*.db*
 **/config.yaml
+
+!LICENSE
+!NOTICE
+!THIRD_PARTY_NOTICES.md
+!DEPENDENCIES.txt

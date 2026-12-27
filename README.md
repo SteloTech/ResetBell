@@ -70,10 +70,9 @@ sudo chown 65532:65532 data
 
 ### 3. 启动并验证
 
-GitHub Actions 从 [镜像工作流](.github/workflows/docker.yml) 构建并发布 `ghcr.io/stelotech/resetbell:latest`。私有镜像需要登录具备读取该包权限的账号。
+GitHub Actions 从 [镜像工作流](.github/workflows/docker.yml) 构建并发布 `ghcr.io/stelotech/resetbell-bot:latest`。
 
 ```bash
-docker login ghcr.io
 docker compose pull resetbell
 docker compose up -d resetbell
 docker compose ps
@@ -111,3 +110,14 @@ go vet ./...
 试运行请设置 `feishu.dry_run: true` 并使用独立的 SQLite 路径，以免影响生产推送记录。
 
 需要验证公开数据源时，运行 `TIBO_LIVE=1 go test ./internal/bot -run TestLiveFeeds -count=1 -v`。配置完成后可用 `go run ./cmd/resetbell -config config.yaml` 启动本地实例。
+
+## 许可与署名
+
+ResetBell 采用 [GNU AGPL-3.0-only](LICENSE)。依第 7(b) 条，请在随软件提供的声明中保留 [NOTICE](NOTICE) 中的署名和项目链接。
+
+> ResetBell © 2026 LynnGuo666 (SteloTech)
+> https://github.com/SteloTech/ResetBell
+
+分发修改版时，请标明修改内容及日期，按同一协议提供对应源码。若通过网络运行修改版，请在界面显著位置向所有远程交互用户免费提供该版本的对应源码。部署者可在飞书「使用帮助」中更新源码链接。请勿把密钥、聊天记录或运行数据库放入源码包。
+
+图标与依赖许可见 [第三方声明](THIRD_PARTY_NOTICES.md) 和 [依赖许可](DEPENDENCIES.txt)。

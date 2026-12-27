@@ -2,7 +2,7 @@
 # 从旧服务切换时先停旧容器，避免两个机器人同时推送。
 services:
   resetbell:
-    image: ghcr.io/stelotech/resetbell:latest
+    image: ghcr.io/stelotech/resetbell-bot:latest
     container_name: resetbell
     restart: unless-stopped
     env_file:

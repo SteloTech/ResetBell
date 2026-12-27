@@ -89,6 +89,7 @@ func (b *Bot) view(chat string, value map[string]any, zone string) (string, *fei
 	case "guide":
 		c := feishu.NewCard("使用帮助", "blue")
 		c.Markdown("**查询预告**\n发送「重置」查看全部平台，或发送 Codex、AG、Claude 单独查询。\n\n**查看分析**\n发送「日历」「历史」「预测」「准确率」或「动态」。\n\n**管理提醒**\n发送「订阅」选择平台，发送「取消订阅」停止全部推送。倒计时最长保留 48 小时。")
+		c.Markdown("[ResetBell 源码](https://github.com/SteloTech/ResetBell) · AGPL-3.0 · LynnGuo666")
 		return "", back(c)
 	case "settings":
 		return "", back(b.personalSettings(chat))

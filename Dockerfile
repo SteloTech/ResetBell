@@ -29,6 +29,7 @@ WORKDIR /app
 # 二进制与示例配置进镜像;真实 config.yaml / 密钥由挂载或 env_file 注入,
 # 不烧进镜像(避免密钥进镜像层)。
 COPY --from=builder /out/resetbell /app/resetbell
+COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md DEPENDENCIES.txt /app/
 COPY config.yaml.example /app/config.yaml.example
 
 # SQLite 数据目录(容器内);运行时挂卷持久化。
