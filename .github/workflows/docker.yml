@@ -5,7 +5,8 @@ on:
     branches: [main]
     # 只在这些文件变化时才构建,避免无关提交白白跑 Actions。
     paths:
-      - "**.go"
+      - "**/*.go"
+      - "internal/feishu/icons/**"
       - "go.mod"
       - "go.sum"
       - "Dockerfile"
@@ -23,9 +24,7 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  # 镜像名小写(ghcr 要求)。github.repository_owner 在私有仓库下为 LynnGuo666,
-  # metadata-action 会自动转小写。
-  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/tibocheck
+  IMAGE_NAME: ghcr.io/stelotech/resetbell
 
 jobs:
   build:
@@ -61,7 +60,8 @@ jobs:
             type=semver,pattern=v{{version}}
             type=semver,pattern=v{{major}}.{{minor}}
           labels: |
-            org.opencontainers.image.title=TiboCheck
+            org.opencontainers.image.title=ResetBell
+            org.opencontainers.image.description=飞书机器人，追踪 Codex、Antigravity 和 Claude 公开的额度重置预告，支持倒计时和个人订阅提醒。
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
       - name: 设置 Buildx
@@ -72,7 +72,7 @@ jobs:
         with:
           context: .
           file: ./Dockerfile
-          platforms: linux/amd64
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -82,10 +82,5 @@ jobs:
 
       - name: 构建结果
         run: |
-          echo "✅ 镜像已推送: ${{ env.IMAGE_NAME }}"
-          echo ""
-          echo "服务器拉取(public 镜像):"
-          echo "  docker pull ${{ env.IMAGE_NAME }}:latest"
-          echo "服务器拉取(private 镜像,需 PAT):"
-          echo "  echo \$PAT | docker login ghcr.io -u ${{ github.actor }} --password-stdin"
-          echo "  docker pull ${{ env.IMAGE_NAME }}:latest"
+          echo "已发布镜像"
+          echo "${{ steps.meta.outputs.tags }}"

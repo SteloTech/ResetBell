@@ -1,22 +1,9 @@
-# TiboCheck 容器编排。
-#
-# 部署:把本文件与 config.yaml、.env 放在同一目录(如 /opt/tibocheck/),
-# 然后 `docker compose up -d`。
-#   - 密钥走 .env(env_file 注入容器进程,config.yaml 里的 ${VAR} 会被展开)
-#   - config.yaml 挂载只读,改配置不用重建镜像
-#   - SQLite 数据落 ./data,容器重建不丢
-#
-# 时区:distroless 镜像不含 zoneinfo,挂载宿主机 zoneinfo + 设 TZ=Asia/Shanghai,
-# 否则卡片时间会偏 8 小时(显示成 UTC)。
-#
-# 镜像源:默认用 ghcr.io。国内服务器拉不动时,先手动拉加速版再打标准 tag:
-#   docker pull ghcr.nju.edu.cn/lynnguo666/tibocheck:latest
-#   docker tag  ghcr.nju.edu.cn/lynnguo666/tibocheck:latest ghcr.io/lynnguo666/tibocheck:latest
-# 然后 `docker compose up -d` 即可用本地已 tag 的镜像,不触发 pull。
+# ResetBell 读取同目录的 .env 和 config.yaml，保留 ./data 中的 SQLite 数据。
+# 从旧服务切换时先停旧容器，避免两个机器人同时推送。
 services:
-  tibocheck:
-    image: ghcr.io/lynnguo666/tibocheck:latest
-    container_name: tibocheck
+  resetbell:
+    image: ghcr.io/stelotech/resetbell:latest
+    container_name: resetbell
     restart: unless-stopped
     env_file:
       - .env
