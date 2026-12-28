@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/SteloTech/ResetBell/internal/feishu"
+	"github.com/SteloTech/ResetBell/internal/resets"
 	"html"
 	"log/slog"
 	"sort"
 	"strings"
-	"github.com/SteloTech/ResetBell/internal/feishu"
-	"github.com/SteloTech/ResetBell/internal/resets"
 	"time"
 )
 
@@ -124,8 +124,9 @@ func (b *Bot) merge(ctx context.Context, p string, rows []event, push bool) erro
 		}
 		c := feishu.NewCard(names[p]+" "+e.Kind, noticeColor(e.Kind == "已重置")).WithPreview()
 		c.DeliveryKey = key
+		var n *upcoming
 		if e.Kind == "预告" {
-			n, _ := b.forecast(p)
+			n, _ = b.forecast(p)
 			if n == nil || resets.PostID(n.URL, "") != resets.PostID(e.Link, "") {
 				n = &upcoming{URL: e.Link}
 			}
@@ -135,10 +136,8 @@ func (b *Bot) merge(ctx context.Context, p string, rows []event, push bool) erro
 
 			c.Markdown(e.line())
 		}
-		if b.allow(p, time.Now()) {
-			if err := b.client.SendCard(ctx, c); err != nil {
-				return err
-			}
+		if err := b.sendAnnouncement(ctx, p, n, c); err != nil {
+			return err
 		}
 		if err := b.st.SetKV("sent:"+key, e.Site); err != nil {
 			return err
@@ -208,8 +207,10 @@ func (b *Bot) SendCard(ctx context.Context, c *feishu.Card) error {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	var n *upcoming
 	if strings.HasPrefix(c.DeliveryKey, "sched:") {
-		if n, _ := b.forecast("codex"); n != nil {
+		n, _ = b.forecast("codex")
+		if n != nil {
 			if !n.At.IsZero() && !n.At.After(time.Now()) {
 				return nil
 			}
@@ -226,10 +227,8 @@ func (b *Bot) SendCard(ctx context.Context, c *feishu.Card) error {
 	if _, ok, err := b.st.GetKV(k); err != nil || ok {
 		return err
 	}
-	if b.allow("codex", time.Now()) {
-		if err := b.client.SendCard(ctx, c); err != nil {
-			return err
-		}
+	if err := b.sendAnnouncement(ctx, "codex", n, c); err != nil {
+		return err
 	}
 	return b.st.SetKV(k, "Codex Resets")
 }

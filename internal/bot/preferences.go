@@ -3,8 +3,9 @@ package bot
 import (
 	"context"
 	"fmt"
-	"strings"
 	"github.com/SteloTech/ResetBell/internal/feishu"
+	"log/slog"
+	"strings"
 	"time"
 	_ "time/tzdata"
 )
@@ -141,6 +142,8 @@ func (b *Bot) RunExtras(ctx context.Context) {
 	}
 }
 func (b *Bot) remind(ctx context.Context, now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	prefs := b.prefs()
 	if prefs.Lead == 0 {
 		return
@@ -153,14 +156,36 @@ func (b *Bot) remind(ctx context.Context, now time.Time) {
 		if n == nil || !n.At.After(now) || n.At.Sub(now) > time.Duration(prefs.Lead)*time.Minute {
 			continue
 		}
-		key := "advance:" + p + ":" + n.reminderID()
-		if b.reminderSeen(key, fmt.Sprintf("advance:%s:%d", p, n.At.Unix())) {
-			continue
-		}
-		c := b.notice(p, n)
-		c.DeliveryKey = key
-		if b.client.SendCard(ctx, c) == nil {
-			b.put(key, now)
+		if err := b.sendDue(ctx, p, n, now); err != nil {
+			slog.Warn("提前提醒发送失败", "product", p, "err", err)
 		}
 	}
+}
+
+// Both paths hold b.mu through the send and checkpoint. Inside the lead
+// window the announcement also fulfills the reminder, in either order.
+func (b *Bot) sendDue(ctx context.Context, p string, n *upcoming, now time.Time) error {
+	key := "advance:" + p + ":" + n.reminderID()
+	legacy := fmt.Sprintf("advance:%s:%d", p, n.At.Unix())
+	if seen, err := b.lookupReminder(key, legacy); seen || err != nil {
+		return err
+	}
+	c := b.notice(p, n)
+	c.DeliveryKey = key
+	if err := b.client.SendCard(ctx, c); err != nil {
+		return err
+	}
+	return b.st.SetKV(key, fmt.Sprintf("%q", now.Format(time.RFC3339Nano)))
+}
+
+func (b *Bot) sendAnnouncement(ctx context.Context, p string, n *upcoming, c *feishu.Card) error {
+	now := time.Now()
+	prefs := b.prefs()
+	if !prefs.allows(p, now) {
+		return nil
+	}
+	if n != nil && prefs.Lead > 0 && n.At.After(now) && n.At.Sub(now) <= time.Duration(prefs.Lead)*time.Minute {
+		return b.sendDue(ctx, p, n, now)
+	}
+	return b.client.SendCard(ctx, c)
 }

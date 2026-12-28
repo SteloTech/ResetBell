@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/SteloTech/ResetBell/internal/feishu"
+	"github.com/SteloTech/ResetBell/internal/resets"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
-	"github.com/SteloTech/ResetBell/internal/feishu"
-	"github.com/SteloTech/ResetBell/internal/resets"
 	"time"
 )
 
@@ -188,6 +188,8 @@ func (b *Bot) checkAG(ctx context.Context, push bool) error {
 		state.Next = &upcoming{At: at, URL: u.URL, EventID: u.ID}
 		key = "antigravity:sched:" + id
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	data, _ := json.Marshal(state)
 	if err = b.st.SetKV(agKey, string(data)); err != nil {
 		return err
@@ -200,10 +202,8 @@ func (b *Bot) checkAG(ctx context.Context, push bool) error {
 	}
 	c := b.notice("antigravity", state.Next)
 	c.DeliveryKey = key
-	if b.allow("antigravity", time.Now()) {
-		if err = b.client.SendCard(ctx, c); err != nil {
-			return err
-		}
+	if err = b.sendAnnouncement(ctx, "antigravity", state.Next, c); err != nil {
+		return err
 	}
 	return b.st.SetKV("sent:"+key, "Antigravity Resets")
 }

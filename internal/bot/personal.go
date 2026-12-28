@@ -94,22 +94,22 @@ func (n *upcoming) reminderID() string {
 
 // Recognize a notification already delivered before the key format changed.
 func (b *Bot) reminderSeen(key, legacy string) bool {
-	if _, seen, err := b.st.GetKV(key); seen || err != nil {
-		return true
+	seen, err := b.lookupReminder(key, legacy)
+	if err != nil {
+		slog.Warn("提前提醒记录读取失败", "err", err)
 	}
-	if legacy != "" && key != legacy {
-		raw, seen, err := b.st.GetKV(legacy)
-		if err != nil {
-			return true
-		}
-		if seen {
-			if err = b.st.SetKV(key, raw); err != nil {
-				slog.Warn("提前提醒记录迁移失败", "err", err)
-			}
-			return true
-		}
+	return seen || err != nil
+}
+
+func (b *Bot) lookupReminder(key, legacy string) (bool, error) {
+	if _, seen, err := b.st.GetKV(key); seen || err != nil || legacy == "" || key == legacy {
+		return seen, err
 	}
-	return false
+	raw, seen, err := b.st.GetKV(legacy)
+	if seen && err == nil {
+		err = b.st.SetKV(key, raw)
+	}
+	return seen, err
 }
 func guestKey(chat, product string, n *upcoming, lead bool) string {
 	id := resets.PostID(n.URL, "")
