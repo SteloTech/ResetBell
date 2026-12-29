@@ -67,6 +67,12 @@ func (b *Bot) forecast(p string) (*upcoming, string) {
 	return nil, missing
 }
 
+const confirmationTimeout = 12 * time.Hour
+
+func (t clockTimer) presumed(now time.Time) bool {
+	return t.Confirmed.IsZero() && !t.Forecast.At.IsZero() && now.Sub(t.Forecast.At) >= confirmationTimeout
+}
+
 type clockTimer struct {
 	Forecast        upcoming
 	Seen, Confirmed time.Time
@@ -81,7 +87,7 @@ func (b *Bot) rememberSchedule(p string, n *upcoming) {
 	b.get(key, &last)
 	now := time.Now()
 	if n == nil || n.At.IsZero() {
-		if last.Forecast.At.After(now) {
+		if last.Forecast.At.After(now) || (n != nil && !last.Forecast.At.IsZero() && n.reminderID() != last.Forecast.reminderID()) {
 			b.put(key, clockTimer{})
 		}
 		return
@@ -116,8 +122,36 @@ func (b *Bot) clockForecast(p string, t *clockTimer, now time.Time) (*upcoming, 
 	}
 	var last clockTimer
 	b.get("clock_last:"+p, &last)
-	if (n == nil || n.At.IsZero()) && !last.Forecast.At.IsZero() && !last.Forecast.At.After(now) && now.Sub(last.Forecast.At) < clockLifetime && (n == nil || n.reminderID() == last.Forecast.reminderID()) {
-		n = &last.Forecast
+	// A newly published schedule can precede the ETA feed. Never attach
+	// the previous round's elapsed time to a different announcement.
+	previous := last.Forecast
+	if previous.At.IsZero() {
+		previous = t.Forecast
+	}
+	if n != nil && !n.At.IsZero() {
+		previous = *n
+	}
+	if !previous.At.IsZero() && !previous.At.After(now) && (n == nil || !n.At.IsZero() || n.reminderID() == previous.reminderID()) {
+		h, _ := b.load(p)
+		for _, e := range h.Rows {
+			if !e.At.After(previous.At) || e.Kind == "已重置" {
+				break
+			}
+			if e.Kind == "预告" && !e.At.After(now) && now.Sub(e.At) < 24*time.Hour {
+				candidate := &upcoming{URL: e.Link}
+				if candidate.reminderID() != previous.reminderID() {
+					n = candidate
+				}
+				break
+			}
+		}
+	}
+	if n != nil && n.At.IsZero() && n.reminderID() != previous.reminderID() {
+		*t = clockTimer{Forecast: *n}
+		return n, msg, false
+	}
+	if (n == nil || n.At.IsZero()) && !previous.At.IsZero() && !previous.At.After(now) && now.Sub(previous.At) < clockLifetime {
+		n = &previous
 	}
 	if n != nil && !n.At.IsZero() && now.Sub(n.At) < clockLifetime {
 		if t.Forecast.At.IsZero() || t.Forecast.reminderID() != n.reminderID() {
@@ -157,7 +191,7 @@ func (b *Bot) renderClock(product string, timers *clockTimers) (*feishu.Card, bo
 	}
 	c := feishu.NewCard(title, "blue")
 	now := time.Now()
-	active, confirmed, waiting := false, false, false
+	active, confirmed, waiting, presumed := false, false, false, false
 	for i, p := range products {
 		if product != "" && p != product {
 			continue
@@ -169,7 +203,7 @@ func (b *Bot) renderClock(product string, timers *clockTimers) (*feishu.Card, bo
 		tracked := !t.Forecast.At.IsZero()
 		n, msg, stale := b.clockForecast(p, t, now)
 		key, label := b.icon(p), "**"+names[p]+"**　"
-		if !tracked && !t.Confirmed.IsZero() {
+		if !tracked && (!t.Confirmed.IsZero() || t.presumed(now)) {
 			n, msg = nil, "暂无公开预告"
 			*t = clockTimer{}
 		}
@@ -183,6 +217,7 @@ func (b *Bot) renderClock(product string, timers *clockTimers) (*feishu.Card, bo
 		}
 		switch {
 		case n.At.IsZero():
+			active = true
 			c.ProductLine(label+"<text_tag color='blue'>重置预告</text_tag>\n具体时间待确认", key)
 		case !t.Confirmed.IsZero():
 			confirmed = true
@@ -195,6 +230,9 @@ func (b *Bot) renderClock(product string, timers *clockTimers) (*feishu.Card, bo
 				offset = "比预计时间早 " + fmtRelDuration(-diff) + " 确认"
 			}
 			c.ProductLine(label+"<text_tag color='green'>已确认重置</text_tag>\n确认时间 "+localDateTime(t.Confirmed)+"\n"+offset, key)
+		case t.presumed(now):
+			presumed = true
+			c.ProductLine(label+"<text_tag color='neutral'>推定已重置</text_tag>\n预计时间 "+when+"\n已过 12 小时，未收到确认信号。", key)
 		case n.At.After(now):
 			active = true
 			c.ProductLine(label+"<text_tag color='blue'>重置预告</text_tag>\n"+when, key)
@@ -220,7 +258,14 @@ func (b *Bot) renderClock(product string, timers *clockTimers) (*feishu.Card, bo
 		c.Header.Template = "orange"
 		c.Header.Title.Content = strings.Replace(title, "下次重置", "等待重置确认", 1)
 	}
-	if confirmed && !active {
+	if presumed && !active {
+		c.Header.Template = "grey"
+		result := "推定已重置"
+		if confirmed {
+			result = "重置结果"
+		}
+		c.Header.Title.Content = strings.Replace(title, "下次重置", result, 1)
+	} else if confirmed && !active {
 		c.Header.Template = "green"
 		c.Header.Title.Content = strings.Replace(title, "下次重置", "已确认重置", 1)
 	}
@@ -230,7 +275,7 @@ func (b *Bot) renderClock(product string, timers *clockTimers) (*feishu.Card, bo
 			b.trackView(chat, id, product, time.Now().Add(clockLifetime), c.Navigation, *timers)
 		}
 	}
-	return c, confirmed && !active
+	return c, (confirmed || presumed) && !active
 }
 func mapAction(p string) string {
 	if p == "" {

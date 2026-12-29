@@ -192,12 +192,12 @@ func (b *Bot) tick(ctx context.Context, u updater) {
 
 func (b *Bot) updateClock(ctx context.Context, u updater, v clockView) {
 	timers := v.Timers
-	c, confirmed := b.renderClock(v.Product, &timers)
-	expired := v.Retired || !v.Until.After(time.Now()) || (c.OnSent == nil && !confirmed)
+	c, finished := b.renderClock(v.Product, &timers)
+	expired := v.Retired || !v.Until.After(time.Now()) || (c.OnSent == nil && !finished)
 	if expired {
 		c = expiredCard(v.Product)
 	} else if b.hourly(v.Chat) {
-		if time.Now().Before(v.NextRefresh) && !confirmed {
+		if time.Now().Before(v.NextRefresh) && !finished && timers == v.Timers {
 			return
 		}
 		b.MarkCadence(v.Chat, c)

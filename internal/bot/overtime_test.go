@@ -103,3 +103,66 @@ func TestClockPlatformsConfirmIndependently(t *testing.T) {
 		t.Fatal(raw)
 	}
 }
+
+func TestPresumedResetCutoff(t *testing.T) {
+	now := time.Now()
+	timer := clockTimer{Forecast: upcoming{At: now.Add(-12 * time.Hour)}}
+	if timer.presumed(now.Add(-time.Nanosecond)) || !timer.presumed(now) {
+		t.Fatal("wrong 12h threshold")
+	}
+	timer.Confirmed = now
+	if timer.presumed(now) {
+		t.Fatal("real confirmation must win")
+	}
+
+	b := newTestBot(newFakeStore())
+	s := &resets.Status{}
+	s.Data.ScheduledReset = &resets.Scheduled{ID: "1", ScheduledFor: now.Add(-11 * time.Hour)}
+	b.SaveResetsStatus(s)
+	b.next("codex").OnSent("chat", "id")
+	s.Data.ScheduledReset.ScheduledFor = now.Add(-12 * time.Hour)
+	b.SaveResetsStatus(s)
+	log := &patchLog{cards: map[string]*feishu.Card{}}
+	b.tick(context.Background(), log)
+	raw, _ := log.cards["id"].JSON()
+	if !strings.Contains(raw, "推定已重置") || strings.Contains(raw, "已确认重置") || strings.Contains(raw, "column_set") || len(b.clocks()) != 0 {
+		t.Fatal(raw)
+	}
+	if c := b.next("codex"); c.OnSent != nil || strings.Contains(c.Header.Title.Content, "等待") {
+		t.Fatal("expired forecast revived")
+	}
+}
+
+func TestLaterForecastReplacesWaiting(t *testing.T) {
+	for _, kind := range []string{"scheduled", "undated", "other feed"} {
+		t.Run(kind, func(t *testing.T) {
+			b := newTestBot(newFakeStore())
+			s := &resets.Status{}
+			now := time.Now()
+			s.Data.ScheduledReset = &resets.Scheduled{ID: "1", ScheduledFor: now.Add(-time.Hour)}
+			b.SaveResetsStatus(s)
+			b.next("codex").OnSent("chat", "id")
+			link := "https://x.com/test/status/2"
+			if kind == "other feed" {
+				b.put("history:codex", history{Checked: now, Rows: []event{{At: now, Kind: "预告", Link: link}}})
+			} else {
+				s.Data.ScheduledReset = &resets.Scheduled{ID: "2", Source: resets.Source{URL: link}}
+				if kind == "scheduled" {
+					s.Data.ScheduledReset.ScheduledFor = now.Add(time.Hour)
+				}
+				b.SaveResetsStatus(s)
+			}
+			log := &patchLog{cards: map[string]*feishu.Card{}}
+			for i := 0; i < 2; i++ {
+				b.tick(context.Background(), log)
+				raw, _ := log.cards["id"].JSON()
+				if !strings.Contains(raw, link) || strings.Contains(raw, "已超出") || strings.Contains(raw, "等待确认") || len(b.clocks()) != 1 {
+					t.Fatal(raw)
+				}
+				if strings.Contains(raw, "具体时间待确认") != (kind != "scheduled") {
+					t.Fatal(raw)
+				}
+			}
+		})
+	}
+}
