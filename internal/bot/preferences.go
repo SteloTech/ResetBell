@@ -11,6 +11,7 @@ import (
 )
 
 type preferences struct {
+	MentionAll bool
 	Off        map[string]bool
 	ResetSince map[string]time.Time
 	Lead       int
@@ -100,6 +101,7 @@ func (p *preferences) setOff(product string, off bool) {
 func applyPreference(p *preferences, a, zone string) bool {
 	switch a {
 	case "pref_stop":
+		p.MentionAll = false
 		for _, k := range products {
 			p.Off[k] = true
 		}

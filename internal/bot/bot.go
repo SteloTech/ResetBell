@@ -271,12 +271,12 @@ func (b *Bot) HandleCardAction(value map[string]any, _ string) (string, *feishu.
 	}
 	return "", nil
 }
-func (b *Bot) HandleMessage(ctx context.Context, chatID, chatType, text, msgID string) error {
+func (b *Bot) HandleMessage(ctx context.Context, chatID, chatType, text, msgID string, actor ...string) error {
 	client, ok := b.client.(chatClient)
 	if !ok {
 		return fmt.Errorf("missing chat reply client")
 	}
-	if chatID == "" || strings.TrimSpace(text) == "" || (chatType != "p2p" && chatID != client.ChatID()) {
+	if chatID == "" || strings.TrimSpace(text) == "" || (chatType != "p2p" && chatType != "group") {
 		return nil
 	}
 	a := command(text)
@@ -287,8 +287,13 @@ func (b *Bot) HandleMessage(ctx context.Context, chatID, chatType, text, msgID s
 		if a == "" {
 			a = "home"
 		}
-	} else if a == "" || a == "pref_stop" {
-		return nil
+	} else {
+		if a == "" || (len(actor) == 0 && !b.owner(chatID)) {
+			return nil
+		}
+		if err := b.st.SetKV("group:"+chatID, "1"); err != nil {
+			return err
+		}
 	}
 	key := ""
 	if msgID != "" {
@@ -297,7 +302,16 @@ func (b *Bot) HandleMessage(ctx context.Context, chatID, chatType, text, msgID s
 	if a == "home" {
 		return b.sendHome(ctx, client, chatID, key)
 	}
-	_, c := b.view(chatID, map[string]any{"action": a}, "")
+	var c *feishu.Card
+	if chatType == "group" {
+		toast, card := b.groupView(chatID, map[string]any{"action": a}, "", actor)
+		c = card
+		if c == nil && toast != "" {
+			c = feishu.NewCard(toast, "grey")
+		}
+	} else {
+		_, c = b.view(chatID, map[string]any{"action": a}, "")
+	}
 	if c == nil {
 		return nil
 	}

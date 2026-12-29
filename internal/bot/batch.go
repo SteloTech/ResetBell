@@ -73,6 +73,14 @@ func (b *Bot) flush(ctx context.Context) error {
 	}
 	card := feishu.NewCard(strings.Join(results, "，"), noticeColor(allReset)).WithPreview()
 	card.DeliveryKey = strings.Join(keys, "|")
+	if client, ok := b.client.(chatClient); ok && prefs.MentionAll {
+		for _, k := range keys {
+			if batch[k].item.Kind == "已重置" {
+				b.mentionReset(ctx, card, client.ChatID(), prefs)
+				break
+			}
+		}
+	}
 
 	for _, p := range []string{"codex", "antigravity", "claude"} {
 		for _, key := range keys {

@@ -51,6 +51,9 @@ func (b *Bot) changeFor(chat, a, zone string) (string, *feishu.Card) {
 	if _, ok, err := b.st.GetKV("private:" + chat); chat == "" || err != nil || !ok {
 		return "请先私聊发送「订阅」", nil
 	}
+	return b.savePreference(chat, a, zone, false)
+}
+func (b *Bot) savePreference(chat, a, zone string, group bool) (string, *feishu.Card) {
 	b.prefsMu.Lock()
 	defer b.prefsMu.Unlock()
 	all, err := b.subscribers()
@@ -58,11 +61,23 @@ func (b *Bot) changeFor(chat, a, zone string) (string, *feishu.Card) {
 		return "读取提醒设置失败", nil
 	}
 	p := guestPrefs(all, chat)
+	if group && b.owner(chat) {
+		p = b.prefs()
+	}
 	if loc, e := time.LoadLocation(zone); zone != "" && zone != "Local" && e == nil {
 		p.Zone = loc.String()
 	}
-	if !applyPreference(&p, a, zone) {
+	if group && (a == "pref_atall_on" || a == "pref_atall_off") {
+		p.MentionAll = a == "pref_atall_on"
+	} else if !applyPreference(&p, a, zone) {
 		return "无效设置", nil
+	}
+	if group && b.owner(chat) {
+		raw, _ := json.Marshal(p)
+		if err := b.st.SetKV("menu_prefs", string(raw)); err != nil {
+			return "保存失败，请重试", nil
+		}
+		return "群通知已更新", settingsCard(p)
 	}
 	if strings.HasPrefix(a, "pref_on_") {
 		product := strings.TrimPrefix(a, "pref_on_")
@@ -230,6 +245,7 @@ func (b *Bot) guestResets(ctx context.Context, client chatClient, all map[string
 			}
 			c := feishu.NewCard(names[product]+" 已重置", "green").WithPreview()
 			c.DeliveryKey = key
+			b.mentionReset(ctx, c, chat, current)
 			c.Markdown(e.summary(names[product]))
 			c.MarkdownAligned(e.links(), "left", "footnote")
 			if err := client.ReplyChat(ctx, c, chat); err != nil {

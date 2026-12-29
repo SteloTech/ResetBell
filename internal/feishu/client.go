@@ -24,12 +24,13 @@ const (
 // Client 飞书自建应用客户端。
 // M1 直接走 REST：tenant_access_token 自动刷新 + im/v1 消息发送。
 type Client struct {
-	iconKeys  sync.Map
-	appID     string
-	appSecret string
-	dryRun    bool
-	http      *http.Client
-	logger    *slog.Logger
+	botIdentity botIdentityCache
+	iconKeys    sync.Map
+	appID       string
+	appSecret   string
+	dryRun      bool
+	http        *http.Client
+	logger      *slog.Logger
 
 	mu          sync.Mutex
 	accessToken string

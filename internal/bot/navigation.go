@@ -2,9 +2,9 @@ package bot
 
 import (
 	"context"
+	"github.com/SteloTech/ResetBell/internal/feishu"
 	"strings"
 	"sync"
-	"github.com/SteloTech/ResetBell/internal/feishu"
 	"time"
 )
 
@@ -104,9 +104,14 @@ func (b *Bot) view(chat string, value map[string]any, zone string) (string, *fei
 	}
 	return "", back(c)
 }
-func (b *Bot) Navigate(chat, id string, v map[string]any, zone string) (string, *feishu.Card) {
+func (b *Bot) Navigate(chat, id string, v map[string]any, zone string, actor ...string) (string, *feishu.Card) {
 	if chat == "" {
 		return "请在单聊中发送「菜单」", nil
+	}
+	if _, group, err := b.st.GetKV("group:" + chat); err != nil {
+		return "暂时无法验证会话", nil
+	} else if group {
+		return b.groupView(chat, v, zone, actor)
 	}
 	toast, c := b.view(chat, v, zone)
 	if c != nil {
