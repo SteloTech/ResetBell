@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"regexp"
 	"strings"
 
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
@@ -27,15 +28,16 @@ func NewBindListener(appID, appSecret string, logger *slog.Logger) *BindListener
 }
 
 // Start 启动长连接并监听，阻塞直到 ctx 取消。
-// onMessage：收到消息事件（chatID, chatType, text, msgID）。
+// onMessage 和 onCardAction 的 actor 均来自飞书事件，不从消息或卡片内容读取。
 // onCardAction：收到卡片按钮回调（action value, messageID）；返回 (toast, newCard)：
 // newCard 非空则原地更新被点击的卡片。
 func (l *BindListener) Start(
 	ctx context.Context,
+	botOpenID func(context.Context) (string, error),
 	onWelcome func(string) error,
 	onMenu func(string, string, string) error,
-	onMessage func(chatID, chatType, text, msgID string) error,
-	onCardAction func(value map[string]any, messageID, chatID, zone string) (string, *Card),
+	onMessage func(chatID, chatType, text, msgID, actor string) error,
+	onCardAction func(value map[string]any, messageID, chatID, zone, actor string) (string, *Card),
 ) error {
 	handler := dispatcher.NewEventDispatcher("", "").
 		OnP1P2PChatCreatedV1(func(_ context.Context, e *larkim.P1P2PChatCreatedV1) error {
@@ -52,22 +54,22 @@ func (l *BindListener) Start(
 			l.logger.Info("单聊菜单点击", "key", key)
 			return onMenu(deref(e.Event.Operator.OperatorId.OpenId), key, e.EventV2Base.Header.EventID)
 		}).
-		OnP2MessageReceiveV1(func(_ context.Context, event *larkim.P2MessageReceiveV1) error {
-			if event.Event == nil || event.Event.Message == nil {
-				return nil
+		OnP2MessageReceiveV1(func(eventCtx context.Context, event *larkim.P2MessageReceiveV1) error {
+			text, actor, err := messageCommand(eventCtx, event.Event, botOpenID)
+			if err != nil || text == "" {
+				return err
 			}
 			msg := event.Event.Message
 			chatID, chatType := deref(msg.ChatId), deref(msg.ChatType)
-			text := extractText(msg.Content, deref(msg.MessageType))
 			l.logger.Debug("收到飞书消息", "chat_id", chatID, "chat_type", chatType)
-			return onMessage(chatID, chatType, text, deref(msg.MessageId))
+			return onMessage(chatID, chatType, text, deref(msg.MessageId), actor)
 		}).
 		OnP2CardActionTrigger(func(_ context.Context, event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
 			if event.Event == nil || event.Event.Action == nil {
 				return nil, nil
 			}
 			action := event.Event.Action
-			value := action.Value
+			value := map[string]any{"action": action.Value["action"], "date": action.Value["date"], "zone": action.Timezone}
 			if action.Tag == "date_picker" && (action.Name == "reset_day" || value["action"] == "reset_day") {
 				value = map[string]any{"action": "reset_day", "date": action.Option, "zone": action.Timezone}
 			}
@@ -91,9 +93,13 @@ func (l *BindListener) Start(
 				msgID = event.Event.Context.OpenMessageID
 				chatID = event.Event.Context.OpenChatID
 			}
-			l.logger.Debug("收到卡片回调", "value", value, "message_id", msgID)
+			l.logger.Debug("收到卡片回调", "action", value["action"], "message_id", msgID)
 
-			toast, newCard := onCardAction(value, msgID, chatID, action.Timezone)
+			actor := ""
+			if event.Event.Operator != nil {
+				actor = event.Event.Operator.OpenID
+			}
+			toast, newCard := onCardAction(value, msgID, chatID, action.Timezone, actor)
 			if newCard == nil && toast != "" {
 				return &callback.CardActionTriggerResponse{Toast: &callback.Toast{Type: "warning", Content: toast}}, nil
 			}
@@ -136,23 +142,53 @@ func rawCardJSON(s string) map[string]any {
 	return m
 }
 
-// extractText 从消息 content（JSON 字符串）中提取文本。
-func extractText(content *string, msgType string) string {
-	if content == nil {
-		return ""
+var mentionToken = regexp.MustCompile(`@_user_[0-9]+`)
+
+// Only Feishu event metadata identifies the actor and the mention target.
+// Matching whole tokens prevents @_user_1 from matching @_user_10.
+func messageCommand(ctx context.Context, e *larkim.P2MessageReceiveV1Data, botOpenID func(context.Context) (string, error)) (string, string, error) {
+	if e == nil || e.Message == nil || e.Sender == nil || e.Sender.SenderId == nil || deref(e.Sender.SenderType) != "user" {
+		return "", "", nil
 	}
-	if msgType != "text" {
-		return ""
+	actor := deref(e.Sender.SenderId.OpenId)
+	m := e.Message
+	if actor == "" || deref(m.ChatId) == "" || deref(m.MessageType) != "text" {
+		return "", "", nil
 	}
-	var msg struct{ Text string }
-	if json.Unmarshal([]byte(*content), &msg) != nil {
-		return ""
+	var body struct{ Text string }
+	if json.Unmarshal([]byte(deref(m.Content)), &body) != nil {
+		return "", "", nil
 	}
-	text := strings.TrimSpace(msg.Text)
-	if strings.HasPrefix(text, "@_user_") {
-		_, text, _ = strings.Cut(text, " ")
+	text := strings.TrimSpace(body.Text)
+	if deref(m.ChatType) == "p2p" {
+		return text, actor, nil
 	}
-	return strings.TrimSpace(text)
+	if deref(m.ChatType) != "group" || len(m.Mentions) == 0 || !mentionToken.MatchString(text) {
+		return "", "", nil
+	}
+	id, err := botOpenID(ctx)
+	if err != nil || id == "" {
+		return "", "", err
+	}
+	for _, mention := range m.Mentions {
+		if mention == nil || mention.Id == nil || deref(mention.Id.OpenId) != id {
+			continue
+		}
+		key := deref(mention.Key)
+		stripped := mentionToken.ReplaceAllStringFunc(text, func(token string) string {
+			if token == key {
+				return " "
+			}
+			return token
+		})
+		if stripped != text {
+			if text = strings.TrimSpace(stripped); text == "" {
+				text = "菜单"
+			}
+			return text, actor, nil
+		}
+	}
+	return "", "", nil
 }
 
 func deref(s *string) string {

@@ -97,11 +97,12 @@ func main() {
 	botInstance.MigrateClocks(chatID)
 	botInstance.Window = 30 * time.Second
 	// 长连接监听（消息指令 + 卡片按钮回调）。
-	// 未绑定时首条消息触发绑定；已绑定时处理菜单指令。
+	// 只有单聊可触发初次绑定，群聊始终走独立指令流程。
 	if !cfg.Feishu.DryRun {
 		listener := feishu.NewBindListener(cfg.Feishu.AppID, cfg.Feishu.AppSecret, logger)
 		go func() {
 			err := listener.Start(ctx,
+				feishuClient.BotOpenID,
 				func(chat string) error { return botInstance.Welcome(ctx, chat) },
 				func(user, key, id string) error {
 					card := botInstance.NativeMenu(key, user)
@@ -113,8 +114,8 @@ func main() {
 					}
 					return feishuClient.ReplyMenu(ctx, card, user)
 				},
-				func(chatID, chatType, text, msgID string) error {
-					if feishuClient.ChatID() == "" {
+				func(chatID, chatType, text, msgID, actor string) error {
+					if chatType == "p2p" && feishuClient.ChatID() == "" {
 						// 绑定流程
 						if feishuClient.BindChatIDOnce(chatID) {
 							if err := st.SetKV("bound_chat_id", chatID); err != nil {
@@ -128,14 +129,14 @@ func main() {
 						}
 						return nil
 					}
-					return botInstance.HandleMessage(ctx, chatID, chatType, text, msgID)
+					return botInstance.HandleMessage(ctx, chatID, chatType, text, msgID, actor)
 				},
-				func(value map[string]any, messageID, chatID, zone string) (string, *feishu.Card) {
+				func(value map[string]any, messageID, chatID, zone, actor string) (string, *feishu.Card) {
 
 					if chatID != "" && chatID == feishuClient.ChatID() {
 						botInstance.RememberPreviewZone(zone)
 					}
-					return botInstance.Navigate(chatID, messageID, value, zone)
+					return botInstance.Navigate(chatID, messageID, value, zone, actor)
 				},
 			)
 			if err != nil {
