@@ -443,11 +443,19 @@ func (c *Card) JSON() (string, error) {
 
 // Countdown renders a minute-resolution clock in three equal-width columns.
 func (c *Card) Countdown(left time.Duration) {
-	total := int((left + time.Minute - 1) / time.Minute)
+	c.timerDigits(int((left+time.Minute-1)/time.Minute), "blue", left <= 0)
+}
+
+// Elapsed displays completed minutes, including 00 in the first minute.
+func (c *Card) Elapsed(elapsed time.Duration) {
+	c.timerDigits(int(elapsed/time.Minute), "orange", false)
+}
+
+func (c *Card) timerDigits(total int, color string, inactive bool) {
 	cols := []CardColumn{}
 	for i, n := range []int{total / 1440, total / 60 % 24, total % 60} {
-		digits := fmt.Sprintf("<font color='blue'>**%02d**</font>", n)
-		if left <= 0 {
+		digits := fmt.Sprintf("<font color='%s'>**%02d**</font>", color, n)
+		if inactive {
 			digits = "<font color='grey'>**--**</font>"
 		}
 		cols = append(cols, CardColumn{Tag: "column", Width: "weighted", Weight: 1, Elements: []CardElement{

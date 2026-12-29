@@ -42,7 +42,7 @@ func (b *Bot) forecast(p string) (*upcoming, string) {
 				if !s.ScheduledFor.IsZero() && !s.ScheduledFor.After(time.Now()) {
 					return nil, "预告时间已过，等待新安排"
 				}
-				return &upcoming{EventID: s.ID, At: s.ScheduledFor, URL: s.Source.URL, Deadline: strings.Contains(" "+strings.ToLower(s.Text), " by ")}, ""
+				return scheduledForecast(s), ""
 			}
 		}
 	case "antigravity":
@@ -66,65 +66,171 @@ func (b *Bot) forecast(p string) (*upcoming, string) {
 	}
 	return nil, missing
 }
+
+type clockTimer struct {
+	Forecast        upcoming
+	Seen, Confirmed time.Time
+}
+type clockTimers [3]clockTimer
+
+// Remember the first observation across polls and restarts. Do not revive
+// schedules withdrawn before their ETA when a new query arrives later.
+func (b *Bot) rememberSchedule(p string, n *upcoming) {
+	key := "clock_last:" + p
+	var last clockTimer
+	b.get(key, &last)
+	now := time.Now()
+	if n == nil || n.At.IsZero() {
+		if last.Forecast.At.After(now) {
+			b.put(key, clockTimer{})
+		}
+		return
+	}
+	if last.Forecast.At.IsZero() || last.Forecast.reminderID() != n.reminderID() {
+		last = clockTimer{}
+		if n.At.After(now) {
+			last.Seen = now
+		}
+	}
+	if last.Forecast != *n {
+		last.Forecast = *n
+		b.put(key, last)
+	}
+}
+
 func (b *Bot) next(product string) *feishu.Card {
+	c, _ := b.renderClock(product, &clockTimers{})
+	return c
+}
+
+// Keep timed forecasts on the original message, independently of the
+// notification pipeline. A disappearing schedule is not proof of a reset.
+func (b *Bot) clockForecast(p string, t *clockTimer, now time.Time) (*upcoming, string, bool) {
+	n, msg := b.forecast(p)
+	if p == "codex" {
+		if s := b.loadResetsStatus(); s != nil {
+			if r := s.Data.ScheduledReset; r != nil && !r.ScheduledFor.IsZero() {
+				n = scheduledForecast(r)
+			}
+		}
+	}
+	var last clockTimer
+	b.get("clock_last:"+p, &last)
+	if (n == nil || n.At.IsZero()) && !last.Forecast.At.IsZero() && !last.Forecast.At.After(now) && now.Sub(last.Forecast.At) < clockLifetime && (n == nil || n.reminderID() == last.Forecast.reminderID()) {
+		n = &last.Forecast
+	}
+	if n != nil && !n.At.IsZero() && now.Sub(n.At) < clockLifetime {
+		if t.Forecast.At.IsZero() || t.Forecast.reminderID() != n.reminderID() {
+			*t = clockTimer{}
+			if !last.Seen.IsZero() && last.Forecast.reminderID() == n.reminderID() {
+				t.Seen = last.Seen
+			} else if n.At.After(now) {
+				t.Seen = now
+			}
+		}
+		t.Forecast = *n
+	} else if t.Forecast.At.IsZero() {
+		if n != nil && !n.At.IsZero() {
+			return nil, "暂无公开预告", false
+		}
+		return n, msg, false
+	}
+	at, stale := b.resetSignal(p, &t.Forecast, t.Seen)
+	if t.Confirmed.IsZero() {
+		t.Confirmed = at
+	}
+	if t.Confirmed.IsZero() && t.Forecast.At.After(now) && (n == nil || n.At.IsZero()) && msg != "数据未更新，暂时无法确认" {
+		*t = clockTimer{}
+		return n, msg, false
+	}
+	return &t.Forecast, msg, stale
+}
+
+func scheduledForecast(s *resets.Scheduled) *upcoming {
+	return &upcoming{EventID: s.ID, At: s.ScheduledFor, URL: s.Source.URL, Deadline: strings.Contains(" "+strings.ToLower(s.Text), " by ")}
+}
+
+func (b *Bot) renderClock(product string, timers *clockTimers) (*feishu.Card, bool) {
 	title := "下次重置"
 	if product != "" {
-		title = names[product] + " · 下次重置"
+		title = names[product] + " · " + title
 	}
 	c := feishu.NewCard(title, "blue")
-	first := true
-	var until time.Time
-	for _, p := range []string{"codex", "antigravity", "claude"} {
+	now := time.Now()
+	active, confirmed, waiting := false, false, false
+	for i, p := range products {
 		if product != "" && p != product {
 			continue
 		}
-		if !first {
+		if len(c.Body.Elements) > 0 {
 			c.HR()
 		}
-		first = false
-		n, msg := b.forecast(p)
-		key := b.icon(p)
-		label := names[p]
+		t := &timers[i]
+		tracked := !t.Forecast.At.IsZero()
+		n, msg, stale := b.clockForecast(p, t, now)
+		key, label := b.icon(p), "**"+names[p]+"**　"
+		if !tracked && !t.Confirmed.IsZero() {
+			n, msg = nil, "暂无公开预告"
+			*t = clockTimer{}
+		}
 		if n == nil {
-			c.ProductLine("**"+label+"**　<font color='grey'>"+msg+"</font>", key)
-		} else {
-			var remaining time.Duration
-			line := "已发布预告，具体时间待确认"
-			if !n.At.IsZero() {
-				when := localDateTime(n.At)
-				if n.Deadline {
-					when += " 前"
-				}
-				if left := time.Until(n.At); left > 0 {
-					line = when
-					remaining = left
-					if n.At.After(until) {
-						until = n.At
-					}
-				} else {
-					line = "预告时间已过，等待新安排"
-				}
+			c.ProductLine(label+"<font color='grey'>"+msg+"</font>", key)
+			continue
+		}
+		when := localDateTime(n.At)
+		if n.Deadline {
+			when += " 前"
+		}
+		switch {
+		case n.At.IsZero():
+			c.ProductLine(label+"<text_tag color='blue'>重置预告</text_tag>\n具体时间待确认", key)
+		case !t.Confirmed.IsZero():
+			confirmed = true
+			diff := t.Confirmed.Sub(n.At)
+			offset := "与预计时间一致"
+			if diff > 0 {
+				offset = "比预计时间晚 " + fmtRelDuration(diff) + " 确认"
 			}
-			c.ProductLine("**"+label+"**　<text_tag color='blue'>重置预告</text_tag>\n"+line, key)
-			if remaining > 0 {
-				c.Countdown(remaining)
+			if diff < 0 {
+				offset = "比预计时间早 " + fmtRelDuration(-diff) + " 确认"
 			}
-			if u, err := url.Parse(n.URL); err == nil && u.Scheme == "https" && u.Hostname() != "" {
-				host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
-				switch host {
-				case "x.com", "twitter.com", "mobile.twitter.com":
-					host = "X.com"
-				}
-				c.MarkdownAligned("[来源("+host+")]("+u.String()+")", "center", "footnote")
+			c.ProductLine(label+"<text_tag color='green'>已确认重置</text_tag>\n确认时间 "+localDateTime(t.Confirmed)+"\n"+offset, key)
+		case n.At.After(now):
+			active = true
+			c.ProductLine(label+"<text_tag color='blue'>重置预告</text_tag>\n"+when, key)
+			c.Countdown(n.At.Sub(now))
+		default:
+			active, waiting = true, true
+			c.ProductLine(label+"<text_tag color='orange'>等待确认</text_tag>\n预计时间 "+when, key)
+			c.MarkdownAligned("已超出预计时间", "center", "footnote")
+			c.Elapsed(now.Sub(n.At))
+		}
+		if u, err := url.Parse(n.URL); err == nil && u.Scheme == "https" && u.Hostname() != "" {
+			host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+			if host == "x.com" || host == "twitter.com" || host == "mobile.twitter.com" {
+				host = "X.com"
 			}
+			c.MarkdownAligned("[来源("+host+")]("+u.String()+")", "center", "footnote")
+		}
+		if stale && t.Confirmed.IsZero() {
+			c.MarkdownAligned("数据源异常，暂时无法核实重置状态", "center", "footnote")
 		}
 	}
-
-	if !until.IsZero() {
-		c.MarkdownAligned("最近刷新 "+localDateTime(time.Now()), "left", "footnote")
-		c.OnSent = func(chat, id string) { b.trackView(chat, id, product, until, c.Navigation) }
+	if waiting {
+		c.Header.Template = "orange"
+		c.Header.Title.Content = strings.Replace(title, "下次重置", "等待重置确认", 1)
 	}
-	return c
+	if confirmed && !active {
+		c.Header.Template = "green"
+		c.Header.Title.Content = strings.Replace(title, "下次重置", "已确认重置", 1)
+	}
+	if active {
+		c.MarkdownAligned("最近刷新 "+localDateTime(now), "left", "footnote")
+		c.OnSent = func(chat, id string) {
+			b.trackView(chat, id, product, time.Now().Add(clockLifetime), c.Navigation, *timers)
+		}
+	}
+	return c, confirmed && !active
 }
 func mapAction(p string) string {
 	if p == "" {
@@ -190,6 +296,7 @@ func (b *Bot) checkAG(ctx context.Context, push bool) error {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.rememberSchedule("antigravity", state.Next)
 	data, _ := json.Marshal(state)
 	if err = b.st.SetKV(agKey, string(data)); err != nil {
 		return err

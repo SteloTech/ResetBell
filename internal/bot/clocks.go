@@ -3,10 +3,10 @@ package bot
 import (
 	"context"
 	"encoding/json"
+	"github.com/SteloTech/ResetBell/internal/feishu"
 	"log/slog"
 	"slices"
 	"strings"
-	"github.com/SteloTech/ResetBell/internal/feishu"
 	"time"
 )
 
@@ -16,6 +16,7 @@ type clockView struct {
 	NextRefresh       time.Time
 	Retired           bool
 	Navigation        bool
+	Timers            clockTimers
 }
 
 const clockKey = "active_clocks"
@@ -61,9 +62,9 @@ func (b *Bot) MarkCadence(chat string, c *feishu.Card) {
 	}
 }
 func (b *Bot) track(chat, id, p string, until time.Time) {
-	b.trackView(chat, id, p, until, false)
+	b.trackView(chat, id, p, until, false, clockTimers{})
 }
-func (b *Bot) trackView(chat, id, p string, until time.Time, nav bool) {
+func (b *Bot) trackView(chat, id, p string, until time.Time, nav bool, timers clockTimers) {
 	if id == "" {
 		return
 	}
@@ -80,7 +81,7 @@ func (b *Bot) trackView(chat, id, p string, until time.Time, nav bool) {
 		}
 	}
 	if !until.IsZero() {
-		v := clockView{Navigation: nav, Chat: chat, ID: id, Product: p, Until: until}
+		v := clockView{Timers: timers, Navigation: nav, Chat: chat, ID: id, Product: p, Until: until}
 		if b.hourly(chat) {
 			v.NextRefresh = time.Now().Add(time.Hour).Truncate(time.Minute)
 		}
@@ -190,12 +191,13 @@ func (b *Bot) tick(ctx context.Context, u updater) {
 }
 
 func (b *Bot) updateClock(ctx context.Context, u updater, v clockView) {
-	c := b.next(v.Product)
-	expired := v.Retired || !v.Until.After(time.Now()) || c.OnSent == nil
+	timers := v.Timers
+	c, confirmed := b.renderClock(v.Product, &timers)
+	expired := v.Retired || !v.Until.After(time.Now()) || (c.OnSent == nil && !confirmed)
 	if expired {
 		c = expiredCard(v.Product)
 	} else if b.hourly(v.Chat) {
-		if time.Now().Before(v.NextRefresh) {
+		if time.Now().Before(v.NextRefresh) && !confirmed {
 			return
 		}
 		b.MarkCadence(v.Chat, c)
@@ -224,12 +226,15 @@ func (b *Bot) updateClock(ctx context.Context, u updater, v clockView) {
 		}
 	} else {
 		slog.Debug("倒计时原卡已更新", "expired", expired)
-		if !expired {
-			if b.hourly(v.Chat) {
+		if !expired && c.OnSent != nil {
+			if b.hourly(v.Chat) || timers != v.Timers {
 				b.clockMu.Lock()
 				views := b.clocks()
 				if index := slices.Index(views, v); index >= 0 {
-					views[index].NextRefresh = time.Now().Add(time.Hour).Truncate(time.Minute)
+					views[index].Timers = timers
+					if b.hourly(v.Chat) {
+						views[index].NextRefresh = time.Now().Add(time.Hour).Truncate(time.Minute)
+					}
 					b.saveClocks(views)
 				}
 				b.clockMu.Unlock()

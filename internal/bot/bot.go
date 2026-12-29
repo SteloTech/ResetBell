@@ -41,6 +41,11 @@ func (b *Bot) SaveResetsStatus(status *resets.Status) {
 	if err != nil {
 		return
 	}
+	var schedule *upcoming
+	if status != nil && status.Data.ScheduledReset != nil {
+		schedule = scheduledForecast(status.Data.ScheduledReset)
+	}
+	b.rememberSchedule("codex", schedule)
 	_ = b.st.SetKV(resetsStatusKey, string(raw))
 }
 

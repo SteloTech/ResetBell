@@ -1,6 +1,10 @@
 package bot
 
-import "time"
+import (
+	"time"
+
+	"github.com/SteloTech/ResetBell/internal/resets"
+)
 
 // resetSignal returns a confirmation timestamp, not an exact execution time:
 // RSS publication and Codex's announced_at may lag the actual reset.
@@ -14,7 +18,12 @@ func (b *Bot) resetSignal(p string, n *upcoming, seen time.Time) (actual time.Ti
 
 	// An early reset must follow our first observation of this forecast.
 	// Without that baseline, only trust confirmations at or after its ETA.
-	consider := func(at time.Time) {
+	// One post can confirm the first round and announce a second.
+	forecastID := resets.PostID(n.URL, n.EventID)
+	consider := func(at time.Time, id string) {
+		if forecastID != "" && forecastID == id && at.Before(n.At) {
+			return
+		}
 		if at.IsZero() || at.After(now) {
 			return
 		}
@@ -34,14 +43,14 @@ func (b *Bot) resetSignal(p string, n *upcoming, seen time.Time) (actual time.Ti
 	if err == nil {
 		for _, e := range h.Rows {
 			if e.Kind == "已重置" {
-				consider(e.At)
+				consider(e.At, resets.PostID(e.Link, ""))
 			}
 		}
 	}
 	if p == "codex" {
 		if s := b.loadResetsStatus(); s != nil {
 			if r := s.Data.LatestReset; r != nil && r.ResetType != "banked" {
-				consider(r.AnnouncedAt)
+				consider(r.AnnouncedAt, resets.PostID(r.Source.URL, r.ID))
 			}
 		}
 	}

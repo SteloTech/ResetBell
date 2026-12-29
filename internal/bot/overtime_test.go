@@ -70,3 +70,36 @@ func TestCodexOvertimeClock(t *testing.T) {
 		t.Fatalf("rescheduled card did not resume countdown: %s", raw)
 	}
 }
+
+func TestClockPlatformsConfirmIndependently(t *testing.T) {
+	b := newTestBot(newFakeStore())
+	now := time.Now().Truncate(time.Second)
+	s := &resets.Status{}
+	s.Data.ScheduledReset = &resets.Scheduled{ID: "123", ScheduledFor: now.Add(-30 * time.Minute)}
+	b.SaveResetsStatus(s)
+	b.put(agKey, agState{Checked: now, Next: &upcoming{At: now.Add(time.Hour)}})
+	card := b.MenuCard()
+	if card.Header.Template != "orange" {
+		t.Fatal(card.Header)
+	}
+	card.OnSent("chat", "multi")
+	if !b.clocks()[0].Until.After(now.Add(47 * time.Hour)) {
+		t.Fatal("lifetime depends on forecast")
+	}
+	log := &patchLog{cards: map[string]*feishu.Card{}}
+	s.Data.LatestReset = &resets.Reset{ResetType: "regular", AnnouncedAt: now.Add(-7 * time.Minute)}
+	s.Data.ScheduledReset = nil
+	b.SaveResetsStatus(s)
+	b.tick(context.Background(), log)
+	raw, _ := log.cards["multi"].JSON()
+	if !strings.Contains(raw, "晚 23 分钟") || !strings.Contains(raw, "重置预告") || len(b.clocks()) != 1 {
+		t.Fatal(raw)
+	}
+	b.put("history:antigravity", history{Checked: time.Now(), Rows: []event{{Kind: "已重置", At: time.Now()}}})
+	b.tick(context.Background(), log)
+	last := log.cards["multi"]
+	raw, _ = last.JSON()
+	if last.Header.Template != "green" || strings.Count(raw, "确认时间") != 2 || len(b.clocks()) != 0 {
+		t.Fatal(raw)
+	}
+}
