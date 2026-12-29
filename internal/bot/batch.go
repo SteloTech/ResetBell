@@ -43,11 +43,22 @@ func (b *Bot) flush(ctx context.Context) error {
 	}
 	var keys []string
 
+	prefs, now := b.prefs(), time.Now()
 	allReset := true
 	for k, n := range batch {
+		if !prefs.allows(n.product, now) || !prefs.allows(n.product, n.item.At) || !n.item.At.After(prefs.ResetSince[n.product]) {
+			// Suppressed events must not replay on the next source poll.
+			if err := b.st.SetKV("sent:"+k, "suppressed"); err != nil {
+				return err
+			}
+			continue
+		}
 		keys = append(keys, k)
 
 		allReset = allReset && n.item.Kind == "已重置"
+	}
+	if len(keys) == 0 {
+		return nil
 	}
 	sort.Strings(keys)
 	var results []string

@@ -11,10 +11,11 @@ import (
 )
 
 type preferences struct {
-	Off   map[string]bool
-	Lead  int
-	Quiet bool
-	Zone  string
+	Off        map[string]bool
+	ResetSince map[string]time.Time
+	Lead       int
+	Quiet      bool
+	Zone       string
 }
 
 func (b *Bot) prefs() preferences {
@@ -55,9 +56,9 @@ func settingsCard(p preferences) *feishu.Card {
 			state, verb, prefix = "已关闭", "开启", "pref_on_"
 		}
 		states = append(states, statusLabel(state)+"  "+name)
-		options = append(options, choice{verb + " " + name + " 预告", prefix + k})
+		options = append(options, choice{verb + " " + name + " 通知", prefix + k})
 	}
-	c.Markdown("**预告推送**\n" + strings.Join(states, "\n"))
+	c.Markdown("**平台通知**\n" + strings.Join(states, "\n"))
 	options = append(options, choice{"关闭全部推送", "pref_stop"})
 	dropdown(c, "platform_menu", "调整平台推送", options...)
 	lead := "关闭"
@@ -86,6 +87,16 @@ func (b *Bot) ChangePreference(a, zone string) (string, *feishu.Card) {
 	b.put("menu_prefs", p)
 	return "提醒设置已更新", b.settings()
 }
+func (p *preferences) setOff(product string, off bool) {
+	if p.Off[product] && !off {
+		if p.ResetSince == nil {
+			p.ResetSince = make(map[string]time.Time)
+		}
+		p.ResetSince[product] = time.Now()
+	}
+	p.Off[product] = off
+}
+
 func applyPreference(p *preferences, a, zone string) bool {
 	switch a {
 	case "pref_stop":
@@ -109,10 +120,10 @@ func applyPreference(p *preferences, a, zone string) bool {
 		}
 	case "pref_on_codex", "pref_off_codex", "pref_on_claude", "pref_off_claude", "pref_on_antigravity", "pref_off_antigravity":
 		parts := strings.Split(a, "_")
-		p.Off[parts[2]] = parts[1] == "off"
+		p.setOff(parts[2], parts[1] == "off")
 	case "pref_codex", "pref_claude", "pref_antigravity":
 		k := a[5:]
-		p.Off[k] = !p.Off[k]
+		p.setOff(k, !p.Off[k])
 	default:
 		return false
 	}

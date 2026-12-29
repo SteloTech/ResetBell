@@ -62,3 +62,27 @@ func TestGuestExecutedReset(t *testing.T) {
 		})
 	}
 }
+
+func TestMutedBatchDoesNotReplay(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &queryRecorder{}
+	b := New(r, newFakeStore())
+	b.Window = time.Hour
+	b.put("history:antigravity", history{Since: time.Now().Add(-time.Hour)})
+	e := event{Kind: "已重置", At: time.Now(), Link: "https://x.com/example/status/123"}
+	if err := b.merge(ctx, "antigravity", []event{e}, true); err != nil {
+		t.Fatal(err)
+	}
+	b.ChangePreference("pref_off_antigravity", "UTC")
+	if err := b.flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b.ChangePreference("pref_on_antigravity", "UTC")
+	if err := b.merge(ctx, "antigravity", []event{e}, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.cards) != 0 || len(b.pending) != 0 {
+		t.Fatal("muted notification replayed")
+	}
+}

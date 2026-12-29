@@ -149,6 +149,7 @@ func main() {
 
 	// M1: resets 轮询
 	if cfg.Resets.Enabled {
+		botInstance.DisabledProducts = map[string]bool{"antigravity": !config.ToggleOn(cfg.Resets.Antigravity), "claude": !config.ToggleOn(cfg.Resets.Claude)}
 		botInstance.Scheduled = config.ToggleOn(cfg.Resets.Events.Scheduled)
 		botInstance.Executed = cfg.Resets.Events.ResetExecuted != nil && *cfg.Resets.Events.ResetExecuted
 		if !cfg.Feishu.DryRun {

@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
-	"strings"
 	"github.com/SteloTech/ResetBell/internal/feishu"
 	"github.com/SteloTech/ResetBell/internal/resets"
+	"log/slog"
+	"strings"
 	"time"
 )
 
@@ -137,6 +137,9 @@ func (b *Bot) remindGuests(ctx context.Context, now time.Time) {
 		return
 	}
 	for _, product := range products {
+		if b.Executed && !b.DisabledProducts[product] {
+			b.guestResets(ctx, client, all, product, now)
+		}
 		if product == "codex" && !b.Scheduled {
 			continue
 		}
@@ -186,6 +189,54 @@ func (b *Bot) remindGuests(ctx context.Context, now time.Time) {
 				sent = true
 				b.put(key, now)
 			}
+		}
+	}
+}
+
+// Executed resets are independent of forecasts. Checkpoint per subscriber,
+// so a send to the bound chat or another subscriber cannot suppress them.
+func (b *Bot) guestResets(ctx context.Context, client chatClient, all map[string]preferences, product string, now time.Time) {
+	h, err := b.load(product)
+	if err != nil {
+		slog.Warn("重置记录读取失败", "product", product, "err", err)
+		return
+	}
+	for _, e := range h.Rows {
+		if e.Kind != "已重置" || e.key() == "" || !e.At.After(h.Since) || e.At.After(now) || e.At.Before(now.Add(-24*time.Hour)) {
+			continue
+		}
+		for chat, p := range all {
+			if ctx.Err() != nil {
+				return
+			}
+			if chat == "" || chat == client.ChatID() || p.Off == nil || p.Off[product] || !e.At.After(p.ResetSince[product]) {
+				continue
+			}
+			key := "guest:" + chat + ":" + product + ":" + e.key()
+			if b.reminderSeen(key, "") {
+				continue
+			}
+			latest, err := b.subscribers()
+			if err != nil {
+				return
+			}
+			current := guestPrefs(latest, chat)
+			if current.Off[product] || !e.At.After(current.ResetSince[product]) {
+				continue
+			}
+			if !current.allows(product, now) || !current.allows(product, e.At) {
+				b.put(key, now)
+				continue
+			}
+			c := feishu.NewCard(names[product]+" 已重置", "green").WithPreview()
+			c.DeliveryKey = key
+			c.Markdown(e.summary(names[product]))
+			c.MarkdownAligned(e.links(), "left", "footnote")
+			if err := client.ReplyChat(ctx, c, chat); err != nil {
+				slog.Warn("个人重置通知发送失败", "product", product, "err", err)
+				continue
+			}
+			b.put(key, now)
 		}
 	}
 }

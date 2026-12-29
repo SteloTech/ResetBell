@@ -22,6 +22,7 @@ type Bot struct {
 	pending             map[string]notice
 	mu                  sync.Mutex
 	Scheduled, Executed bool
+	DisabledProducts    map[string]bool
 	client              resets.Notifier
 	st                  resets.KV
 }
