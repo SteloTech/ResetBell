@@ -15,8 +15,8 @@ resets:
   base_url: "https://codex-resets.com"
   poll_interval: 30s
   first_run_notify: false
-  events:                        # 事件级推送开关(删掉某行或设 false 即关闭)
-    reset_executed: false         # ✅ 新重置已执行
+  events:                        # 事件级推送开关，设为 false 可关闭对应通知
+    reset_executed: true         # 仅显式开启时，向绑定会话和订阅者推送实际重置
     scheduled: true              # ⏳ 预告发布(消失/撤回不再推送)
     watch: false                 # 👀 活跃观察(出现/升级/解除)
 
