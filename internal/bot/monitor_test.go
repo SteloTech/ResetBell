@@ -248,7 +248,7 @@ func TestNextOnly(t *testing.T) {
 	s.Data.ScheduledReset.ScheduledFor = time.Now().Add(-time.Hour)
 	b.SaveResetsStatus(s)
 	raw, _ = b.MenuCard().JSON()
-	if !strings.Contains(raw, "预告时间已过") || strings.Contains(raw, "距离预告截止") {
+	if !strings.Contains(raw, "等待确认") || !strings.Contains(raw, "已超出") || strings.Contains(raw, "距离预告截止") {
 		t.Fatal(raw)
 	}
 }
